@@ -47,6 +47,22 @@ With no category flags, SIMpylify extracts **all three** categories: contacts, m
 
 `--verbose` enables diagnostic logging. A normal run prints a record/error count and output path for each selected category.
 
+### Python module usage
+
+The extractor returns contact rows and any record/file errors:
+
+```python
+from simpylify.card import open_card
+from simpylify.extractors import contacts
+
+with open_card(0) as card:
+    rows, errors = contacts.extract(card)
+
+print(f"Extracted {len(rows)} contact rows")
+for error in errors:
+    print(error)
+```
+
 ## Extracted files and CSV columns
 
 Contacts are read from `MF/DF.TELECOM/EF.ADN`; extension digits are resolved through `MF/DF.TELECOM/EF.EXT1` when possible. All-`ff` filler ADN records are skipped.
