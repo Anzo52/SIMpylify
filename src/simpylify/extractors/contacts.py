@@ -1,0 +1,57 @@
+"""Extract legacy ADN contacts using pySim's record decoder."""
+
+PATH = "MF/DF.TELECOM/EF.ADN"
+EXT = "MF/DF.TELECOM/EF.EXT1"
+COLUMNS = ("source_file", "record_number", "name", "telephone_number", "number_type",
+           "extension_record", "raw_record", "decoding_error")
+
+
+def extract(card):
+    rows, errors = [], []
+    try:
+        for number, raw, file, error in card.records(PATH):
+            row = dict(source_file=PATH, record_number=number, raw_record=raw)
+            if error:
+                row["decoding_error"] = error
+                errors.append(f"{PATH} record {number}: {error}")
+                rows.append(row)
+                continue
+            if raw and set(bytes.fromhex(raw)) == {255}:
+                continue
+            try:
+                data = file.decode_record_hex(raw, number)
+                row.update(name=data.get("alpha_id"), telephone_number=data.get("dialing_nr"),
+                           number_type=(data.get("ton_npi") or {}).get("type_of_number"))
+                ext = data.get("ext1_record_id")
+                if ext not in (None, 0, 255):
+                    row["extension_record"] = ext
+            except Exception as exc:
+                row["decoding_error"] = str(exc)
+                errors.append(f"{PATH} record {number}: {exc}")
+            rows.append(row)
+    except Exception as exc:
+        errors.append(f"{PATH}: {exc}")
+
+    # Resolve extensions after all ADN reads; selecting EXT1 changes the current EF.
+    for row in rows:
+        if not row.get("extension_record"):
+            continue
+        try:
+            seen = set()
+            ext = row["extension_record"]
+            while ext not in (0, 255):
+                if ext in seen:
+                    raise ValueError("cyclic extension chain")
+                seen.add(ext)
+                raw, data = card.record(EXT, ext)
+                payload = bytes.fromhex(raw)
+                if len(payload) != 13 or (data["record_type"] & 3) != 2 or payload[1] > 10:
+                    raise ValueError("unsupported or malformed extension record")
+                digits = "".join(f"{b & 15:x}{b >> 4:x}" for b in payload[2:2 + payload[1]])
+                digits = digits.rstrip("f").replace("a", "*").replace("b", "#")
+                row["telephone_number"] = (row.get("telephone_number") or "") + digits
+                ext = payload[12]
+        except Exception as exc:
+            row["decoding_error"] = f"extension: {exc}"
+            errors.append(f"{EXT} for ADN record {row['record_number']}: {exc}")
+    return rows, errors
