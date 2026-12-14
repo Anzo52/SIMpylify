@@ -1,0 +1,55 @@
+"""Command-line entry point."""
+
+import argparse
+import logging
+from pathlib import Path
+
+from .card import CardError, open_card
+from .exporters.csv import write_csv
+from .extractors import contacts, multimedia, sms
+
+
+def parser():
+    result = argparse.ArgumentParser(description="Export accessible SIM records to CSV")
+    result.add_argument("--reader", type=int, default=0, help="PC/SC reader index (default: 0)")
+    result.add_argument("--output", type=Path, default=Path("."), help="output directory")
+    for name in ("contacts", "multimedia", "sms"):
+        result.add_argument("--" + name, action="store_true", help=f"extract {name}")
+    result.add_argument("--overwrite", action="store_true", help="replace existing CSV files")
+    result.add_argument("--verbose", action="store_true", help="show diagnostic details")
+    return result
+
+
+def main(argv=None):
+    args = parser().parse_args(argv)
+    logging.basicConfig(level=logging.DEBUG if args.verbose else logging.WARNING,
+                        format="%(levelname)s: %(message)s")
+    modules = {"contacts": contacts, "multimedia": multimedia, "sms": sms}
+    filtered = any(getattr(args, name) for name in modules)
+    selected = {name: module for name, module in modules.items()
+                if not filtered or getattr(args, name)}
+    try:
+        args.output.mkdir(parents=True, exist_ok=True)
+        if not args.overwrite:
+            existing = [str(args.output / (name + ".csv")) for name in selected
+                        if (args.output / (name + ".csv")).exists()]
+            if existing:
+                raise FileExistsError("Output exists (use --overwrite): " + ", ".join(existing))
+        total_errors = 0
+        with open_card(args.reader) as card:
+            for name, module in selected.items():
+                try:
+                    rows, errors = module.extract(card)
+                    output = args.output / (name + ".csv")
+                    write_csv(output, module.COLUMNS, rows, args.overwrite)
+                    print(f"{name}: {len(rows)} records, {len(errors)} errors -> {output}")
+                    for error in errors:
+                        logging.warning("%s", error)
+                    total_errors += len(errors)
+                except Exception as exc:
+                    total_errors += 1
+                    logging.error("%s: %s", name, exc)
+        return 1 if total_errors else 0
+    except (OSError, CardError) as exc:
+        logging.error("%s", exc)
+        return 1
