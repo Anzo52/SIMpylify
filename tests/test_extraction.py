@@ -1,0 +1,181 @@
+import csv
+import sys
+import types
+from contextlib import contextmanager
+from types import SimpleNamespace
+
+import pytest
+
+from simpylify import cli
+from simpylify.card import CardError, PySimCard, select_reader
+from simpylify.exporters.csv import write_csv
+from simpylify.extractors import contacts, multimedia, sms
+
+
+class Decoder:
+    def __init__(self, values):
+        self.values = values
+
+    def decode_record_hex(self, raw, number):
+        value = self.values[number]
+        if isinstance(value, Exception):
+            raise value
+        return value
+
+
+class FakeCard:
+    def __init__(self, records=(), objects=()):
+        self._records = records
+        self._objects = objects
+
+    def records(self, path):
+        yield from self._records
+
+    def objects(self, path):
+        if path.endswith("EF.MMDF"):
+            raise ValueError("access denied")
+        yield from self._objects
+
+
+def test_reader_selection():
+    assert select_reader(["reader"], 0) == 0
+    for readers, index in [([], 0), (["reader"], -1), (["reader"], 1)]:
+        with pytest.raises(CardError):
+            select_reader(readers, index)
+
+
+def test_contact_partial_and_extension():
+    decoder = Decoder({1: {"alpha_id": "Alice", "dialing_nr": "123", "ton_npi": {
+        "type_of_number": "international"}, "ext1_record_id": 1}, 2: ValueError("bad")})
+    card = FakeCard([(1, "1234", decoder, None), (2, "0000", decoder, None),
+                     (3, "ffff", decoder, None), (4, "", decoder, "locked")])
+    # A valid extension has 13 bytes: type, length, ten data bytes, next pointer.
+    card.record = lambda path, number: ("02022143" + "ff" * 8 + "ff", {"record_type": 2})
+    rows, errors = contacts.extract(card)
+    assert rows[0]["telephone_number"] == "1231234"
+    assert rows[0]["extension_record"] == 1
+    assert rows[1]["raw_record"] == "0000"
+    assert rows[1]["decoding_error"] == "bad"
+    assert rows[2]["decoding_error"] == "locked"
+    assert len(errors) == 2
+
+
+def test_multimedia_partial_failure():
+    rows, errors = multimedia.extract(FakeCard(objects=[(0x80, "800101", None),
+                                                       (0x81, "", "protected")]))
+    assert rows[0]["raw_data"] == "800101"
+    assert rows[1]["decoding_error"] == "protected"
+    assert len(errors) == 2
+
+
+def test_sms_bodies_and_timestamp():
+    tpdu = SimpleNamespace(tp_dcs=0, tp_udl=5, tp_ud=bytes.fromhex("e8329bfd06"),
+                           tp_udhi=False)
+    assert sms._body(tpdu) == ("GSM 7-bit", "hello")
+    tpdu.tp_dcs, tpdu.tp_udl, tpdu.tp_ud = 8, 4, "Hi".encode("utf-16-be")
+    assert sms._body(tpdu) == ("UCS-2", "Hi")
+    tpdu.tp_dcs, tpdu.tp_udl, tpdu.tp_ud = 4, 3, b"\x00\xfe\xff"
+    assert sms._body(tpdu) == ("8-bit", "00feff")
+    tpdu.tp_udl = 4
+    with pytest.raises(ValueError, match="truncated"):
+        sms._body(tpdu)
+    assert sms._timestamp(bytes.fromhex("42102130405000")) == "2024-01-12T03:04:05+00:00"
+
+
+def test_sms_udh_and_reserved_encoding():
+    # Six header octets occupy seven septets, followed by "A".
+    packed = bytes.fromhex("05000301020182")
+    tpdu = SimpleNamespace(tp_dcs=0, tp_udl=8, tp_ud=packed, tp_udhi=True)
+    assert sms._body(tpdu) == ("GSM 7-bit", "A")
+    tpdu.tp_dcs = 12
+    with pytest.raises(ValueError, match="reserved"):
+        sms._body(tpdu)
+
+
+def test_sms_records(monkeypatch):
+    parser = types.ModuleType("pySim.sms")
+    class Deliver:
+        @staticmethod
+        def from_bytes(data):
+            assert data[0] == 0
+            return SimpleNamespace(tp_oa=SimpleNamespace(ton="international", digits="123"),
+                                   tp_scts=bytes.fromhex("42102130405000"),
+                                   tp_dcs=8, tp_udl=2, tp_ud=b"\x00A", tp_udhi=False)
+    parser.SMS_DELIVER = Deliver
+    parser.SMS_SUBMIT = object
+    monkeypatch.setitem(sys.modules, "pySim", types.ModuleType("pySim"))
+    monkeypatch.setitem(sys.modules, "pySim.sms", parser)
+    decoder = Decoder({1: {"status": "message_read", "direction": "mt", "remainder": "0000"},
+                       2: {"status": "free_space", "direction": None, "remainder": "ffff"},
+                       3: ValueError("malformed")})
+    rows, errors = sms.extract(FakeCard([(1, "010000", decoder, None),
+                                         (2, "00ffff", decoder, None),
+                                         (3, "0312", decoder, None)]))
+    assert rows[0]["number"] == "+123" and rows[0]["body"] == "A"
+    assert rows[1]["raw_pdu"] == "12" and rows[1]["decoding_error"] == "malformed"
+    assert len(rows) == 2 and len(errors) == 1
+
+
+def test_channel_read_continues_after_failure():
+    class Channel:
+        selected_file = object()
+        def select(self, path): pass
+        def selected_file_num_of_rec(self): return 2
+        def read_record(self, number):
+            if number == 1:
+                raise ValueError("denied")
+            return "aabb", "9000"
+    records = list(PySimCard(Channel()).records("MF/EF.X"))
+    assert records[0][3] == "denied"
+    assert records[1][1] == "aabb"
+
+
+def test_malformed_contact_does_not_stop_later_records():
+    decoder = Decoder({2: {"alpha_id": "Bob", "dialing_nr": "456"}})
+    rows, errors = contacts.extract(FakeCard([(1, "invalid", decoder, None),
+                                               (2, "0000", decoder, None)]))
+    assert rows[0]["raw_record"] == "invalid" and rows[0]["decoding_error"]
+    assert rows[1]["name"] == "Bob"
+    assert len(errors) == 1
+
+
+def test_csv_schema_quoting_and_overwrite(tmp_path):
+    path = tmp_path / "contacts.csv"
+    write_csv(path, contacts.COLUMNS, [{"name": "A, B\nC", "record_number": 1}])
+    with path.open(encoding="utf-8", newline="") as stream:
+        reader = csv.DictReader(stream)
+        assert tuple(reader.fieldnames) == contacts.COLUMNS
+        assert next(reader)["name"] == "A, B\nC"
+    with pytest.raises(FileExistsError):
+        write_csv(path, contacts.COLUMNS, [])
+    write_csv(path, contacts.COLUMNS, [], overwrite=True)
+    assert path.read_text().splitlines() == [",".join(contacts.COLUMNS)]
+
+
+def test_cli_filters_and_partial_failure(tmp_path, monkeypatch, capsys):
+    @contextmanager
+    def opened(index):
+        assert index == 2
+        yield object()
+    monkeypatch.setattr(cli, "open_card", opened)
+    monkeypatch.setattr(contacts, "extract", lambda card: ([], ["unavailable"]))
+    monkeypatch.setattr(sms, "extract", lambda card: ([{"body": "Hello"}], []))
+    assert cli.main(["--reader", "2", "--output", str(tmp_path), "--contacts", "--sms"]) == 1
+    assert (tmp_path / "contacts.csv").exists()
+    assert (tmp_path / "sms.csv").exists()
+    assert not (tmp_path / "multimedia.csv").exists()
+    assert "sms: 1 records" in capsys.readouterr().out
+    assert cli.main(["--reader", "2", "--output", str(tmp_path), "--sms"]) == 1
+
+
+def test_cli_default_writes_all_headers(tmp_path, monkeypatch):
+    @contextmanager
+    def opened(index):
+        yield object()
+    monkeypatch.setattr(cli, "open_card", opened)
+    for module in (contacts, multimedia, sms):
+        monkeypatch.setattr(module, "extract", lambda card: ([], []))
+    assert cli.main(["--output", str(tmp_path)]) == 0
+    for name, module in (("contacts", contacts), ("multimedia", multimedia), ("sms", sms)):
+        with (tmp_path / (name + ".csv")).open(newline="", encoding="utf-8") as stream:
+            assert next(csv.reader(stream)) == list(module.COLUMNS)

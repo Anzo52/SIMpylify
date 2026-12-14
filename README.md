@@ -1,66 +1,85 @@
 # SIMpylify
 
-SIMpylify is a greenfield Python toolkit for reading selected SIM/USIM files and exporting their contents as CSV. The interfaces and CSV layouts below describe the planned toolkit; it has not been validated against physical SIM hardware.
+SIMpylify is a Python 3.11+ command-line tool that reads accessible legacy SIM files through PC/SC and exports records to CSV. It uses `pyscard` for PC/SC reader access and Osmocom's pySim APIs for card setup and SIM file operations. It is read-only and does not provide a PIN entry option.
 
-## Planned architecture and scope
+**Hardware validation:** SIMpylify has not been validated against physical cards or readers. Card profiles, reader availability, permissions, and file access can affect results.
 
-- Requires Python 3.11 or newer. The project will be installed in editable mode, with its test dependencies, using `pip install -e '.[test]'`.
-- Uses [`pyscard`](https://pyscard.sourceforge.io/) for PC/SC access. On Linux, install the system PC/SC middleware and the development headers/libraries required to build `pyscard` (for example, the distribution's `pcscd` and `libpcsclite` development packages).
-- Integrates with **Osmocom's pySim source checkout**. This is not the unrelated `pySim` package on PyPI. Check out the upstream source, install that checkout's requirements as documented upstream, then expose the checkout on `PYTHONPATH`.
-- Card setup and reader access will use pySim's `app.init_card` and `PcscSimLink`.
-- Reads are intended to be read-only and do not require a PIN. SIMs and readers can still restrict access to particular files.
+## Linux installation
 
-The planned legacy SIM paths are `MF/DF.TELECOM/EF.ADN`, `EF.EXT1`, and `EF.SMS`, and `MF/DF.TELECOM/DF.MULTIMEDIA/EF.MML` and `EF.MMDF`. `EF.MML` and `EF.MMDF` are handled as BER-TLV data. USIM phonebook records in PBR are not resolved. SMS support is limited to DELIVER and SUBMIT; raw PDU data is preserved.
+The following system commands are for Debian/Ubuntu. The `pcscd` service and development headers are needed for PC/SC access and building `pyscard`:
+
+```sh
+sudo apt-get update
+sudo apt-get install -y pcscd libpcsclite-dev pcsc-tools swig build-essential python3-dev
+sudo systemctl enable --now pcscd
+```
+
+To check whether PC/SC detects a reader, run `pcsc_scan` and stop it with Ctrl+C.
+
+From the SIMpylify repository root, clone **Osmocom's pySim source repository** beside this checkout. Do not install the unrelated `pySim` package from PyPI. Create and activate a virtual environment, install the upstream checkout's requirements, expose its source root on `PYTHONPATH`, then install SIMpylify:
+
+```sh
+git clone https://github.com/osmocom/pysim.git ../pysim
+python3 -m venv .venv
+. .venv/bin/activate
+python -m pip install -r ../pysim/requirements.txt
+export PYTHONPATH="$(realpath ../pysim)${PYTHONPATH:+:$PYTHONPATH}"
+python -m pip install -e '.[test]'
+```
+
+Keep the `PYTHONPATH` setting in effect when running SIMpylify. Its card adapter uses `pySim.app.init_card` and `pySim.transport.pcsc.PcscSimLink`. These are upstream APIs; changes to pySim can affect compatibility.
 
 ## Usage
 
-After installation and pySim setup, select a PC/SC reader by index and choose the export categories:
+Select a reader by its PC/SC index (default `0`) and an output directory (default `.`):
 
 ```sh
-python -m simpylify --reader 0 --output DIR --contacts --multimedia --sms
+python -m simpylify --reader 0 --output ./sim-export
 ```
 
-The installed `simpylify` command accepts the same options:
+The installed `simpylify` command is equivalent:
 
 ```sh
-simpylify --reader 0 --output DIR --contacts --multimedia --sms --verbose --overwrite
+simpylify --reader 0 --output ./sim-export --contacts --sms --verbose --overwrite
 ```
 
-`--verbose` requests more diagnostic output. `--overwrite` permits replacing existing output as applicable. Choose one or more of `--contacts`, `--multimedia`, and `--sms` for the data to export. The output directory is the destination for the category CSV exports.
+With no category flags, SIMpylify extracts **all three** categories: contacts, multimedia, and SMS. Supplying one or more of `--contacts`, `--multimedia`, or `--sms` filters the run to only those categories. The output directory is created if needed. The tool writes `contacts.csv`, `multimedia.csv`, and/or `sms.csv` as selected, with a header row even if a CSV has no data rows. Existing selected CSV files are not replaced unless `--overwrite` is given.
 
-## Planned CSV schemas
+`--verbose` enables diagnostic logging. A normal run prints a record/error count and output path for each selected category.
 
-The CSV columns will be:
+## Extracted files and CSV columns
 
-**Contacts**
+Contacts are read from `MF/DF.TELECOM/EF.ADN`; extension digits are resolved through `MF/DF.TELECOM/EF.EXT1` when possible. All-`ff` filler ADN records are skipped.
 
 ```text
 source_file,record_number,name,telephone_number,number_type,extension_record,raw_record,decoding_error
 ```
 
-**Multimedia**
+Multimedia objects are read from `MF/DF.TELECOM/DF.MULTIMEDIA/EF.MML` and `EF.MMDF` using pySim's tag/data retrieval, with file IDs `4f47` and `4f48`. The payload is exported as raw data; metadata is not decoded.
 
 ```text
 source_file,file_id,record_number,tag,decoded_metadata,raw_data,decoding_error
 ```
 
-**SMS**
+SMS records are read from `MF/DF.TELECOM/EF.SMS`. DELIVER and SUBMIT TPDUs are decoded for status, number, timestamp where present, and body. Free slots with empty or all-`ff` data are skipped.
 
 ```text
 source_file,record_number,status,number,timestamp,body,encoding,raw_pdu,decoding_error
 ```
 
-`decoding_error` is where a record-level decoding problem will be reported; raw record/data/PDU columns retain the corresponding raw content when available. A file that cannot be read or an output that cannot be written is an operational error, distinct from a record-level decoding error. Use verbose diagnostics when investigating such failures.
+SMS bodies using GSM 7-bit or UCS-2 are decoded to text. For an 8-bit body, `encoding` is `8-bit` and `body` contains the user-data bytes as lowercase hexadecimal, not decoded text. `raw_pdu` preserves the raw PDU data for exported records.
 
-## Privacy and limitations
+## Errors and limitations
 
-SIM exports may contain names, phone numbers, messages, timestamps, and other personal data. Store the output securely, limit access to it, and remove it when it is no longer needed. Check the target card and applicable policies before reading or exporting its contents.
+Record-level and file-level extraction problems are reported in `decoding_error` when a row is available, and as diagnostics otherwise. A record with a decoding error may still be included in the CSV, with its raw data where available. If any extraction or output operation fails, the command exits with status **1**; it exits **0** when the selected extraction completes without reported errors. Invalid command-line arguments are handled by `argparse`.
 
-This project is greenfield and has not been validated with a physical card, reader, or Linux PC/SC setup. Reader availability, permissions, card support, and file access can affect results. No support for USIM PBR phonebook resolution or SMS formats beyond DELIVER and SUBMIT is claimed.
+The current implementation uses pySim's record and object APIs for the listed legacy files. It does not resolve USIM phonebooks through PBR. Multimedia data is not semantically decoded. SMS support is limited to DELIVER and SUBMIT; compressed SMS, national-language shift tables, reserved/unsupported data coding schemes, and alphanumeric SMS addresses are not supported. Files requiring access the card does not provide may not be readable. No broader card or file coverage is implied.
+
+SIM exports can contain names, phone numbers, and messages. Handle the output as sensitive data, restrict access, and remove it when no longer needed.
 
 ## Tests
 
-Run the test suite with:
+Install the optional test dependency with `pip install -e '.[test]'`, then run:
 
 ```sh
 pytest

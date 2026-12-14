@@ -7,7 +7,7 @@ name = "simpylify"
 version = "0.1.0"
 description = "Read-only SIM record extraction"
 requires-python = ">=3.11"
-dependencies = ["pyscard>=2.3.1,<2.4"]
+dependencies = ["pyscard>=2.3.1,<2.4", "gsm0338>=1.1,<2"]
 
 [project.optional-dependencies]
 test = ["pytest>=8,<9"]

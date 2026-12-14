@@ -16,9 +16,9 @@ def extract(card):
                 errors.append(f"{PATH} record {number}: {error}")
                 rows.append(row)
                 continue
-            if raw and set(bytes.fromhex(raw)) == {255}:
-                continue
             try:
+                if raw and set(bytes.fromhex(raw)) == {255}:
+                    continue
                 data = file.decode_record_hex(raw, number)
                 row.update(name=data.get("alpha_id"), telephone_number=data.get("dialing_nr"),
                            number_type=(data.get("ton_npi") or {}).get("type_of_number"))
