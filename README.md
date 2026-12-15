@@ -2,7 +2,7 @@
 
 SIMpylify is a Python 3.11+ command-line tool that reads accessible legacy SIM files through PC/SC and exports records to CSV. It uses `pyscard` for PC/SC reader access and Osmocom's pySim APIs for card setup and SIM file operations. It is read-only and does not provide a PIN entry option.
 
-**Hardware validation:** SIMpylify has not been validated against physical cards or readers. Card profiles, reader availability, permissions, and file access can affect results.
+**Hardware validation:** Local Linux validation was performed on 2026-12-14 with an Alcor Micro AU9540 PC/SC reader and a present card. Contact and SMS extraction completed; multimedia reported file-level access errors. The audit used only read commands and removed temporary exported CSV files afterward. Card profiles, reader availability, permissions, and file access can still affect results.
 
 ## Linux installation
 
@@ -92,7 +92,7 @@ Record-level extraction problems are reported in `decoding_error` when a row is 
 
 The current implementation uses pySim's record and object APIs for the listed legacy files. If a record count is unavailable it reads sequentially until a record-not-found status, up to 255 records. It does not resolve USIM phonebooks through PBR. Multimedia data is not semantically decoded. SMS support is limited to DELIVER and SUBMIT; compressed SMS, national-language shift tables, reserved/unsupported data coding schemes, and alphanumeric SMS addresses are not supported. Files requiring access the card does not provide may not be readable. No broader card or file coverage is implied.
 
-SIM exports can contain names, phone numbers, and messages. Handle the output as sensitive data, restrict access, and remove it when no longer needed.
+SIM exports can contain names, phone numbers, and messages. CSV files are created with owner-only permissions (`0600`) and should still be handled as sensitive data, restricted to trusted users, and removed when no longer needed.
 
 ## Tests
 

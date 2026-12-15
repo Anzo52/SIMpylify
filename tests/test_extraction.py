@@ -150,6 +150,7 @@ def test_csv_schema_quoting_and_overwrite(tmp_path):
         write_csv(path, contacts.COLUMNS, [])
     write_csv(path, contacts.COLUMNS, [], overwrite=True)
     assert path.read_text().splitlines() == [",".join(contacts.COLUMNS)]
+    assert path.stat().st_mode & 0o777 == 0o600
 
 
 def test_cli_filters_and_partial_failure(tmp_path, monkeypatch, capsys):
