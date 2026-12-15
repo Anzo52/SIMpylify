@@ -5,7 +5,7 @@ import logging
 from pathlib import Path
 
 from .card import CardError, open_card
-from .exporters.csv import CSVSchemaError, validate_csv, write_csv
+from .exporters.csv import CSVSchemaError, contains_card_id, validate_csv, write_csv
 from .extractors import contacts, multimedia, sms, inventory, files
 
 
@@ -35,8 +35,9 @@ def main(argv=None):
     """Extract selected categories and return 0 on success, 1 on any failure.
 
     No category flags select all modes. Existing schemas are checked before
-    opening the reader; individual category failures do not stop
-    later categories. Logs contain counts/types rather than extracted payloads.
+    opening the reader; each category already containing the card ID is skipped.
+    Individual category failures do not stop later categories. Logs contain
+    counts/types rather than extracted payloads or card identifiers.
     Argparse handles invalid arguments by raising SystemExit with status 2.
     """
     args = parser().parse_args(argv)
@@ -64,12 +65,15 @@ def main(argv=None):
         with open_card(args.reader) as card:
             card_id = args.card_id if args.card_id is not None else card.card_id()
             for name, module in selected.items():
+                output = args.output / (name + ".csv")
                 try:
+                    if contains_card_id(output, ("card_id", *module.COLUMNS), card_id):
+                        print(f"{name}: skipped (card already present) -> {output}")
+                        continue
                     if name == "files" and args.file_path:
                         rows, errors = module.extract(card, paths=args.file_path)
                     else:
                         rows, errors = module.extract(card)
-                    output = args.output / (name + ".csv")
                     write_csv(output, ("card_id", *module.COLUMNS),
                               ({"card_id": card_id, **row} for row in rows))
                     print(f"{name}: {len(rows)} records, {len(errors)} errors -> {output}")
@@ -77,6 +81,10 @@ def main(argv=None):
                         logging.warning("%s: %d extraction errors; record details are in the CSV where available",
                                         name, len(errors))
                     total_errors += len(errors)
+                except CSVSchemaError as exc:
+                    total_errors += 1
+                    logging.error("%s.csv: %s; use a new output directory or archive the old file",
+                                  name, exc)
                 except Exception as exc:
                     total_errors += 1
                     logging.error("%s: operation failed (%s)", name, type(exc).__name__)

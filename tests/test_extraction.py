@@ -10,7 +10,7 @@ import pytest
 
 from simpylify import cli
 from simpylify.card import CardError, PySimCard, select_reader
-from simpylify.exporters.csv import CSVSchemaError, write_csv
+from simpylify.exporters.csv import CSVSchemaError, contains_card_id, write_csv
 from simpylify.extractors import contacts, multimedia, sms, inventory, files
 
 
@@ -201,6 +201,28 @@ def test_csv_rejects_unterminated_valid_header(tmp_path):
     assert path.read_text(encoding="utf-8") == contents
 
 
+def test_contains_card_id_handles_quoted_multiline_fields_and_exact_matches(tmp_path):
+    path = tmp_path / "contacts.csv"
+    columns = ("card_id", *contacts.COLUMNS)
+    assert not contains_card_id(path, columns, "card-a")
+    write_csv(path, columns, [])
+    assert not contains_card_id(path, columns, "card-a")
+    write_csv(path, columns, [{"card_id": "card-a", "name": "First,\nSecond"},
+                              {"card_id": "card-ab", "name": "Third"}])
+    assert contains_card_id(path, columns, "card-a")
+    assert contains_card_id(path, columns, "card-ab")
+    assert not contains_card_id(path, columns, "card")
+
+
+@pytest.mark.parametrize("bad_row", ['"unterminated\n', 'card-a,too,few\n'])
+def test_contains_card_id_rejects_malformed_rows(tmp_path, bad_row):
+    path = tmp_path / "contacts.csv"
+    columns = ("card_id", *contacts.COLUMNS)
+    path.write_text(",".join(columns) + "\n" + bad_row, encoding="utf-8")
+    with pytest.raises(CSVSchemaError, match="malformed row"):
+        contains_card_id(path, columns, "card-a")
+
+
 def test_cli_filters_and_partial_failure(tmp_path, monkeypatch, capsys):
     @contextmanager
     def opened(index):
@@ -215,8 +237,45 @@ def test_cli_filters_and_partial_failure(tmp_path, monkeypatch, capsys):
     assert not (tmp_path / "multimedia.csv").exists()
     assert "sms: 1 records" in capsys.readouterr().out
     assert cli.main(["--reader", "2", "--output", str(tmp_path), "--sms"]) == 0
+    assert "sms: skipped" in capsys.readouterr().out
     with (tmp_path / "sms.csv").open(newline="", encoding="utf-8") as stream:
-        assert [row["card_id"] for row in csv.DictReader(stream)] == ["card-a", "card-a"]
+        assert [row["card_id"] for row in csv.DictReader(stream)] == ["card-a"]
+
+
+def test_cli_skips_only_existing_categories_without_reading_them(tmp_path, monkeypatch, capsys):
+    @contextmanager
+    def opened(index):
+        yield SimpleNamespace(card_id=lambda: "card-a")
+
+    monkeypatch.setattr(cli, "open_card", opened)
+    write_csv(tmp_path / "contacts.csv", ("card_id", *contacts.COLUMNS),
+              [{"card_id": "card-a", "name": "A"}])
+    original = (tmp_path / "contacts.csv").read_bytes()
+    def unexpected(card):
+        pytest.fail("existing category must not be extracted again")
+    monkeypatch.setattr(contacts, "extract", unexpected)
+    monkeypatch.setattr(sms, "extract", lambda card: ([{"body": "Hello"}], []))
+    assert cli.main(["--contacts", "--sms", "--output", str(tmp_path)]) == 0
+    assert (tmp_path / "contacts.csv").read_bytes() == original
+    with (tmp_path / "sms.csv").open(newline="", encoding="utf-8") as stream:
+        assert [row["card_id"] for row in csv.DictReader(stream)] == ["card-a"]
+    assert "contacts: skipped" in capsys.readouterr().out
+
+
+def test_cli_rejects_malformed_rows_without_extracting(tmp_path, monkeypatch, caplog):
+    @contextmanager
+    def opened(index):
+        yield SimpleNamespace(card_id=lambda: "card-a")
+    monkeypatch.setattr(cli, "open_card", opened)
+    path = tmp_path / "contacts.csv"
+    contents = ",".join(("card_id", *contacts.COLUMNS)) + "\ncard-a,broken\n"
+    path.write_text(contents, encoding="utf-8")
+    def unexpected(card):
+        pytest.fail("malformed file must not be appended")
+    monkeypatch.setattr(contacts, "extract", unexpected)
+    assert cli.main(["--contacts", "--output", str(tmp_path)]) == 1
+    assert path.read_text(encoding="utf-8") == contents
+    assert "malformed row" in caplog.text
 
 
 @pytest.mark.parametrize("arguments,directory", [([], "sim-export"), (["--output", "custom"], "custom")])

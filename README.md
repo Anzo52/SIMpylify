@@ -41,10 +41,18 @@ simpylify
 This writes `contacts.csv`, `multimedia.csv`, `sms.csv`, `inventory.csv`, and
 `files.csv`. The directory is created if needed; each selected CSV gets a header
 even if it has no data rows. Existing compatible CSVs are appended, not replaced.
-Every row has a `card_id` column containing the ICCID read from the card. Running
-the command again appends another snapshot, even for the same card; it does not
-deduplicate records. These exports contain sensitive identifiers and may contain
-personal data.
+Every row has a `card_id` column containing the ICCID read from the card. Before
+extracting each selected category, SIMpylify checks that category's CSV: if any
+row already has the same card ID, it skips the entire category. Other categories
+without that ID still run, and a different card is appended normally. The check
+does not modify or remove duplicates already present. These exports contain
+sensitive identifiers and may contain personal data.
+
+An existing row counts even if a previous extraction was partial or reported an
+error. To retry, refresh data, or include additional `--file-path` values for an
+already exported card, use a new `--output` directory; changing the contents of
+the card does not automatically refresh prior rows. A header-only CSV contains
+no card ID, so a category that produced no rows will be attempted again.
 
 If the ICCID cannot be read, extraction stops without writing CSV rows. When
 you know which card is inserted, you can instead supply a stable, nonempty
@@ -54,7 +62,7 @@ visible in shell history and process listings, so avoid using sensitive values
 as manual labels.
 
 CSVs from versions without `card_id`, files with a different header, empty
-existing files, and files with an incomplete final line are not modified.
+existing files, and files with malformed rows or an incomplete final line are not modified.
 Archive those files or choose a new `--output` directory before exporting; the
 tool cannot reliably assign old rows to a card. Do not run simultaneous exports
 to the same directory.

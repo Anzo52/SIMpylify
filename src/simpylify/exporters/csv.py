@@ -33,6 +33,26 @@ def validate_csv(path, columns):
         pass
 
 
+def contains_card_id(path, columns, card_id):
+    """Check all rows for an exact card ID, rejecting malformed CSV records."""
+    try:
+        with open(path, "r", encoding="utf-8", newline="") as stream:
+            _validate_stream(stream, columns)
+            reader = csv.reader(stream, strict=True)
+            found = False
+            try:
+                for row in reader:
+                    if len(row) != len(columns):
+                        raise CSVSchemaError("Existing CSV contains a malformed row")
+                    if row[0] == card_id:
+                        found = True
+            except (csv.Error, UnicodeError) as exc:
+                raise CSVSchemaError("Existing CSV contains a malformed row") from exc
+            return found
+    except FileNotFoundError:
+        return False
+
+
 def write_csv(path, columns, rows):
     """Create or append UTF-8 CSV with an explicit schema and owner-only access.
 
