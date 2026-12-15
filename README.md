@@ -27,6 +27,8 @@ export PYTHONPATH="$(realpath ../pysim)${PYTHONPATH:+:$PYTHONPATH}"
 python -m pip install -e '.[test]'
 ```
 
+`requirements.txt` lists SIMpylify's runtime dependencies for environments that need to install them without installing the project. The editable install above reads the same dependencies from `pyproject.toml` and also installs the optional test dependency.
+
 Keep the `PYTHONPATH` setting in effect when running SIMpylify. Its card adapter uses `pySim.app.init_card` and `pySim.transport.pcsc.PcscSimLink`. These are upstream APIs; changes to pySim can affect compatibility.
 
 ## Usage
