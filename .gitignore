@@ -224,3 +224,5 @@ __marimo__/
 sim-export/contacts.csv
 sim-export/multimedia.csv
 sim-export/sms.csv
+sim-export/files.csv
+sim-export/inventory.csv

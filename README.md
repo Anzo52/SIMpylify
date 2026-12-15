@@ -56,6 +56,7 @@ These additional modes are opt-in and are not included in a default run:
 simpylify --inventory --output ./card-inventory
 simpylify --files --output ./card-files
 simpylify --inventory --files --output ./card-audit
+simpylify --file-path MF/DF.TELECOM/6f99 --output ./card-files
 ```
 
 `--inventory` writes `inventory.csv` with one row per path in pySim's detected
@@ -92,6 +93,22 @@ file IDs. A successful inventory probe does not prove every byte or record is
 readable. Neither mode verifies PINs, authenticates, or bypasses access controls.
 Generic exports can contain identifiers and other sensitive data. Both output
 files have owner-only `0600` permissions and obey `--overwrite` protection.
+
+Use repeatable `--file-path` to include additional known numeric FID paths in
+`files.csv`; it implies `--files`, so the standard profile is also exported.
+Paths are selected by pySim in the current card session, not loaded from a
+previous CSV. For example, `MF/DF.TELECOM/6f99` addresses FID `6f99` under
+DF.TELECOM; use real paths for the card being examined. pySim may infer a generic
+file model for an unknown FID, in which case raw data is retained but semantic
+decoding may be unavailable. Unsupported or mismatched file structures, missing
+explicit paths, and read failures are reported as errors. Explicit paths that
+are also in the profile may produce duplicate rows.
+
+The card does not provide a universal listing of every possible FID or
+application; these options do not perform an exhaustive scan and cannot promise
+to extract every possible file. Unknown application identifiers, files blocked by
+security conditions, unsupported structures, and profile-dependent paths may
+remain inaccessible.
 
 ### Python module usage
 

@@ -10,6 +10,10 @@ class CardError(Exception):
     """Card setup or communication failed."""
 
 
+class FileSelectionError(CardError):
+    """A selected path cannot be read as a supported elementary file."""
+
+
 def select_reader(readers, index):
     """Validate a zero-based PC/SC reader index, raising CardError on failure."""
     if not readers:
@@ -127,6 +131,31 @@ class PySimCard:
         for application in list(mf.applications.values()):
             yield from walk(application)
 
+    def select_path(self, path):
+        """Select an explicit path, including numeric FIDs unknown to pySim.
+
+        pySim may infer generic models for unknown files; the detected structure
+        is checked before reading so an unsupported type is not misinterpreted.
+        """
+        from pySim.filesystem import CardDF, TransparentEF, LinFixedEF, BerTlvEF
+
+        self.channel.select(path)
+        file = self.channel.selected_file
+        if isinstance(file, CardDF):
+            raise FileSelectionError("Path identifies a directory, not an elementary file")
+        try:
+            structure = self.channel.selected_file_structure()
+        except (KeyError, TypeError):
+            raise FileSelectionError("File structure unavailable in select response") from None
+        supported = ((structure == "transparent" and isinstance(file, TransparentEF)) or
+                     (structure in ("linear_fixed", "cyclic") and isinstance(file, LinFixedEF)) or
+                     (structure == "ber_tlv" and isinstance(file, BerTlvEF)))
+        if not supported:
+            raise FileSelectionError("Unsupported or mismatched file structure")
+        return file, dict(source_file=file.fully_qualified_path_str(), file_id=file.fid or "",
+                          file_type=type(file).__name__, select_status="9000",
+                          read_status="", decoding_error="")
+
     @staticmethod
     def _file_types():
         """Load upstream types lazily so CLI help does not require pySim."""
@@ -136,13 +165,20 @@ class PySimCard:
     @staticmethod
     def _status(exc):
         """Return the card status word, or 'failed' for non-card exceptions."""
-        sw = getattr(exc, "sw_actual", None)
-        return sw.lower() if isinstance(sw, str) else "failed"
+        # pySim wraps failed numeric-FID probes in RuntimeError.
+        while exc is not None:
+            sw = getattr(exc, "sw_actual", None)
+            if isinstance(sw, str):
+                return sw.lower()
+            exc = exc.__cause__
+        return "failed"
 
     @classmethod
     def _error(cls, exc):
         """Describe failures without including payload-bearing exception text."""
         # Exception messages from decoders can contain personal data.
+        if isinstance(exc, FileSelectionError):
+            return str(exc)
         status = cls._status(exc)
         meanings = {"6982": "security status not satisfied", "6983": "authentication blocked",
                     "6a82": "file not found", "9404": "file not found"}
@@ -161,7 +197,8 @@ class PySimCard:
             try:
                 size = self.channel.selected_file_size()
                 if not probe and (size is None or not 0 <= size <= 65535):
-                    raise CardError("Transparent file size unavailable or exceeds 65535 bytes")
+                    yield None, None, "", "failed", "transparent file size unavailable or exceeds 65535 bytes"
+                    return
                 raw, sw = self.channel.read_binary(length=1 if probe else size)
                 yield None, None, raw, sw, ""
             except Exception as exc:

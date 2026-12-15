@@ -13,7 +13,7 @@ def _json_value(value):
     raise TypeError(f"Unsupported decoded JSON type: {type(value).__name__}")
 
 
-def extract(card):
+def extract(card, paths=()):
     """Return (CSV rows, sanitized errors) for known EFs and decoded payloads.
 
     Read each EF immediately when the traversal yields it to preserve selection.
@@ -23,7 +23,20 @@ def extract(card):
     from pySim.filesystem import CardDF, TransparentEF, LinFixedEF
 
     rows, errors = [], []
-    for file, metadata in card.files():
+
+    def selected_files():
+        """Read explicit paths after the known-profile walk."""
+        yield from card.files()
+        for path in dict.fromkeys(paths):
+            try:
+                yield card.select_path(path)
+            except Exception as exc:
+                error = card._error(exc)
+                rows.append(dict(source_file=path, select_status=card._status(exc),
+                                 decoding_error=error))
+                errors.append(f"{path}: {error}")
+
+    for file, metadata in selected_files():
         if isinstance(file, CardDF):
             continue
         if metadata["select_status"] != "9000":

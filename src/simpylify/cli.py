@@ -20,6 +20,8 @@ def parser():
                         help="check known card paths and read access without exporting payloads")
     result.add_argument("--files", action="store_true",
                         help="extract and decode accessible known files (sensitive data)")
+    result.add_argument("--file-path", action="append", default=[], metavar="PATH",
+                        help="also export an explicit MF/ or application path; repeatable (implies --files)")
     result.add_argument("--overwrite", action="store_true", help="replace existing CSV files")
     result.add_argument("--verbose", action="store_true", help="show diagnostic details")
     return result
@@ -34,6 +36,8 @@ def main(argv=None):
     Argparse handles invalid arguments by raising SystemExit with status 2.
     """
     args = parser().parse_args(argv)
+    if args.file_path:
+        args.files = True
     logging.basicConfig(level=logging.DEBUG if args.verbose else logging.WARNING,
                         format="%(levelname)s: %(message)s")
     modules = {"contacts": contacts, "multimedia": multimedia, "sms": sms,
@@ -52,7 +56,10 @@ def main(argv=None):
         with open_card(args.reader) as card:
             for name, module in selected.items():
                 try:
-                    rows, errors = module.extract(card)
+                    if name == "files" and args.file_path:
+                        rows, errors = module.extract(card, paths=args.file_path)
+                    else:
+                        rows, errors = module.extract(card)
                     output = args.output / (name + ".csv")
                     write_csv(output, module.COLUMNS, rows, args.overwrite)
                     print(f"{name}: {len(rows)} records, {len(errors)} errors -> {output}")

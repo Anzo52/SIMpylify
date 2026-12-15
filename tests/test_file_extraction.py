@@ -53,6 +53,29 @@ class Channel:
         return "80020102", "9000"
 
 
+class ExplicitChannel(Channel):
+    """Model numeric-FID discovery without requiring card hardware."""
+
+    def select(self, path):
+        self.calls.append(("path", path))
+        if path == "MF/6fff":
+            try:
+                raise SwMatchError("6a82", "9000")
+            except SwMatchError as exc:
+                raise RuntimeError("upstream wrapped failure") from exc
+        if path == "MF/7f01":
+            self.selected_file = self.rs.mf.children["7f01"]
+            return
+        if path == "MF/6f99":
+            self.selected_file = TransparentEF("6f99", name="EF.6F99")
+            self.rs.mf.add_file(self.selected_file)
+            return
+        raise ValueError("invalid path")
+
+    def selected_file_structure(self):
+        return "transparent"
+
+
 def test_inventory_probes_only_and_skips_missing_descendants():
     channel = Channel()
     rows, errors = inventory.extract(PySimCard(channel))
@@ -159,3 +182,52 @@ def test_tlv_mismatch_reports_error_and_preserves_raw():
     assert row["raw_data"] == "81020102"
     assert row["decoding_error"] == "decode failed (ValueError)"
     assert len(errors) == 2
+
+
+def test_explicit_unknown_fid_exports_raw_and_generic_decoding():
+    channel = ExplicitChannel()
+    rows, _ = files.extract(PySimCard(channel), paths=["MF/6f99", "MF/6f99"])
+    row = next(row for row in rows if row.get("file_id") == "6f99")
+    assert row["raw_data"] == "981032547698103254f6"
+    assert json.loads(row["decoded_data"]) == {"raw": row["raw_data"]}
+    assert channel.calls.count(("path", "MF/6f99")) == 1
+
+
+def test_explicit_missing_path_and_directory_are_errors():
+    rows, errors = files.extract(PySimCard(ExplicitChannel()), paths=["MF/6fff", "MF/7f01"])
+    missing = next(row for row in rows if row["source_file"] == "MF/6fff")
+    directory = next(row for row in rows if row["source_file"] == "MF/7f01")
+    assert missing["select_status"] == "6a82"
+    assert missing["decoding_error"] == "file not found (SW=6a82)"
+    assert directory["decoding_error"] == "Path identifies a directory, not an elementary file"
+    assert len(errors) == 3  # Includes the synthetic protected file.
+
+
+def test_explicit_mismatched_structure_is_not_read():
+    channel = ExplicitChannel()
+    channel.selected_file_structure = lambda: "ber_tlv"
+    rows, errors = files.extract(PySimCard(channel), paths=["MF/6f99"])
+    row = next(row for row in rows if row["source_file"] == "MF/6f99")
+    assert row["select_status"] == "failed"
+    assert row["decoding_error"] == "Unsupported or mismatched file structure"
+    assert len(errors) == 2
+
+
+def test_missing_structure_is_reported():
+    channel = ExplicitChannel()
+    def unknown_structure():
+        raise KeyError("file_descriptor")
+    channel.selected_file_structure = unknown_structure
+    rows, _ = files.extract(PySimCard(channel), paths=["MF/6f99"])
+    row = next(row for row in rows if row["source_file"] == "MF/6f99")
+    assert row["decoding_error"] == "File structure unavailable in select response"
+
+
+def test_cli_explicit_path_implies_files(tmp_path, monkeypatch):
+    @contextmanager
+    def opened(index):
+        yield PySimCard(ExplicitChannel())
+    monkeypatch.setattr(cli, "open_card", opened)
+    assert cli.main(["--file-path", "MF/6f99", "--output", str(tmp_path)]) == 1
+    assert sorted(path.name for path in tmp_path.iterdir()) == ["files.csv"]
+    assert "EF.6F99" in (tmp_path / "files.csv").read_text()
