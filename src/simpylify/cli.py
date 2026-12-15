@@ -6,7 +6,7 @@ from pathlib import Path
 
 from .card import CardError, open_card
 from .exporters.csv import write_csv
-from .extractors import contacts, multimedia, sms
+from .extractors import contacts, multimedia, sms, inventory, files
 
 
 def parser():
@@ -15,6 +15,10 @@ def parser():
     result.add_argument("--output", type=Path, default=Path("."), help="output directory")
     for name in ("contacts", "multimedia", "sms"):
         result.add_argument("--" + name, action="store_true", help=f"extract {name}")
+    result.add_argument("--inventory", action="store_true",
+                        help="check known card paths and read access without exporting payloads")
+    result.add_argument("--files", action="store_true",
+                        help="extract and decode accessible known files (sensitive data)")
     result.add_argument("--overwrite", action="store_true", help="replace existing CSV files")
     result.add_argument("--verbose", action="store_true", help="show diagnostic details")
     return result
@@ -24,10 +28,11 @@ def main(argv=None):
     args = parser().parse_args(argv)
     logging.basicConfig(level=logging.DEBUG if args.verbose else logging.WARNING,
                         format="%(levelname)s: %(message)s")
-    modules = {"contacts": contacts, "multimedia": multimedia, "sms": sms}
+    modules = {"contacts": contacts, "multimedia": multimedia, "sms": sms,
+               "inventory": inventory, "files": files}
     filtered = any(getattr(args, name) for name in modules)
     selected = {name: module for name, module in modules.items()
-                if not filtered or getattr(args, name)}
+                if getattr(args, name) or not filtered and name in ("contacts", "multimedia", "sms")}
     try:
         args.output.mkdir(parents=True, exist_ok=True)
         if not args.overwrite:

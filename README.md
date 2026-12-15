@@ -48,6 +48,51 @@ With no category flags, SIMpylify extracts **all three** categories: contacts, m
 
 `--verbose` enables diagnostic logging. pySim logging is suppressed to avoid logging card data, including raw APDU responses. A normal run prints a record/error count and output path for each selected category.
 
+### Known-path inventory and generic decoding
+
+These additional modes are opt-in and are not included in a default run:
+
+```sh
+simpylify --inventory --output ./card-inventory
+simpylify --files --output ./card-files
+simpylify --inventory --files --output ./card-audit
+```
+
+`--inventory` writes `inventory.csv` with one row per path in pySim's detected
+profile, including known USIM/ISIM filesystem applications. It selects each
+available path and probes one byte of transparent files, the first record of
+record files, or the tag list of BER-TLV files. It exports no payload data.
+Descendants of unavailable directories are marked `ancestor_unavailable`;
+applications without a filesystem are marked `no_filesystem`.
+
+```text
+source_file,file_id,file_type,select_status,read_status,decoding_error
+```
+
+`--files` writes `files.csv`, reading full accessible transparent files, records,
+and BER-TLV objects. Raw hex is preserved alongside pySim-decoded JSON; binary
+values inside the JSON are represented as hex strings. BER-TLV objects are
+decoded structurally into tag/value JSON, not interpreted as multimedia messages.
+If decoding fails, raw data is retained and the row reports the exception type,
+without logging potentially sensitive exception text.
+
+```text
+source_file,file_id,file_type,record_number,tag,select_status,read_status,raw_data,decoded_data,decoding_error
+```
+
+Missing files (`6a82`/`9404`) are recorded as unavailable, not extraction failures
+in these two modes. Access denials and other read/decoding failures produce a
+nonzero exit status. Record reads stop after a security denial rather than
+repeating the same failure for every record. Transparent files are limited to
+65535 bytes and record files to 255 records; unknown-size transparent files and
+unknown-count record files reaching the limit are explicitly reported.
+
+This is a known-profile inventory, **not exhaustive discovery** of undocumented
+file IDs. A successful inventory probe does not prove every byte or record is
+readable. Neither mode verifies PINs, authenticates, or bypasses access controls.
+Generic exports can contain identifiers and other sensitive data. Both output
+files have owner-only `0600` permissions and obey `--overwrite` protection.
+
 ### Python module usage
 
 The extractor returns contact rows and any record/file errors:
