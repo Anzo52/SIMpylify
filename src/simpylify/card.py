@@ -11,6 +11,7 @@ class CardError(Exception):
 
 
 def select_reader(readers, index):
+    """Validate a zero-based PC/SC reader index, raising CardError on failure."""
     if not readers:
         raise CardError("No PC/SC readers found")
     if index < 0 or index >= len(readers):
@@ -20,6 +21,12 @@ def select_reader(readers, index):
 
 @contextmanager
 def open_card(index=0):
+    """Yield a read-only adapter on basic channel 0 and always disconnect.
+
+    Setup, communication, and cleanup failures become CardError. No PIN or
+    authentication command is issued; callers must treat exception text as
+    potentially sensitive. Upstream payload logging remains disabled.
+    """
     # pySim log messages can contain card data, including raw APDU responses.
     logging.getLogger("pySim").setLevel(logging.CRITICAL + 1)
     root = logging.getLogger()
@@ -57,14 +64,27 @@ def open_card(index=0):
 
 
 class PySimCard:
+    """Read-only facade over a stateful pySim logical channel.
+
+    Iterators operate on the currently selected EF. Finish consuming one before
+    selecting another file; interleaving reads would change the card's state.
+    """
+
     def __init__(self, channel):
+        """Use an initialized runtime channel without opening another channel."""
         self.channel = channel
 
     def files(self, probe=False):
-        """Walk known files, skipping descendants of unselectable directories."""
-        from pySim.filesystem import CardADF, CardDF
+        """Yield (file, metadata) for known paths, not undiscovered file IDs.
+
+        Missing parents prevent child selection. Optional probes read one byte,
+        one record, or a tag list, discarding payloads. Consume each yielded EF
+        before advancing: advancing changes the channel's selection.
+        """
+        from pySim.filesystem import CardADF, CardDF, BerTlvEF
 
         def walk(file, blocked=None):
+            """Traverse one subtree while preserving unavailable-child rows."""
             row = dict(source_file=file.fully_qualified_path_str(),
                        file_id=file.fid or "", file_type=type(file).__name__,
                        select_status="", read_status="", decoding_error="")
@@ -82,7 +102,7 @@ class PySimCard:
                         row["decoding_error"] = self._error(exc)
             if probe and row["select_status"] == "9000" and not isinstance(file, CardDF):
                 try:
-                    if isinstance(file, self._file_types()[2]):
+                    if isinstance(file, BerTlvEF):
                         self.channel.retrieve_tags()
                         row["read_status"] = "tags_readable"
                     else:
@@ -109,16 +129,19 @@ class PySimCard:
 
     @staticmethod
     def _file_types():
+        """Load upstream types lazily so CLI help does not require pySim."""
         from pySim.filesystem import TransparentEF, LinFixedEF, BerTlvEF
         return TransparentEF, LinFixedEF, BerTlvEF
 
     @staticmethod
     def _status(exc):
+        """Return the card status word, or 'failed' for non-card exceptions."""
         sw = getattr(exc, "sw_actual", None)
         return sw.lower() if isinstance(sw, str) else "failed"
 
     @classmethod
     def _error(cls, exc):
+        """Describe failures without including payload-bearing exception text."""
         # Exception messages from decoders can contain personal data.
         status = cls._status(exc)
         meanings = {"6982": "security status not satisfied", "6983": "authentication blocked",
@@ -126,7 +149,13 @@ class PySimCard:
         return meanings.get(status, type(exc).__name__) + (f" (SW={status})" if status != "failed" else "")
 
     def file_data(self, file, probe=False):
-        """Read the currently selected EF without decoding or authentication."""
+        """Yield (record, tag, raw_hex, status, error) from the selected EF.
+
+        Reads are bounded to 65535 bytes or 255 records. Unknown record counts
+        terminate at record-not-found; reaching the bound is an explicit error.
+        Security denial stops record iteration, while other known-count record
+        failures preserve subsequent reads. This method does not select file.
+        """
         transparent, records, objects = self._file_types()
         if isinstance(file, transparent):
             try:
@@ -168,6 +197,11 @@ class PySimCard:
             yield None, None, "", "failed", "unsupported file structure"
 
     def records(self, path):
+        """Select path and yield (number, raw_hex, decoder, error) per record.
+
+        Failed reads yield empty raw data. A security denial stops the file's
+        iteration after one error; other failures continue for known counts.
+        """
         self.channel.select(path)
         count = self.channel.selected_file_num_of_rec()
         file = self.channel.selected_file
@@ -178,18 +212,22 @@ class PySimCard:
                 raw, _ = self.channel.read_record(number)
                 yield number, raw, file, None
             except Exception as exc:
-                if count is None and getattr(exc, "sw_actual", "").lower() in ("9402", "6a83"):
+                status = self._status(exc)
+                if count is None and status in ("9402", "6a83"):
                     return
                 yield number, "", file, str(exc)
-                if count is None:
+                # Security state applies to the EF, so retrying each slot is wasteful.
+                if status in ("6982", "6983") or count is None:
                     return
 
     def record(self, path, number):
+        """Select and decode one numbered record; propagate read/decode errors."""
         self.channel.select(path)
         raw, _ = self.channel.read_record(number)
         return raw, self.channel.selected_file.decode_record_hex(raw, number)
 
     def objects(self, path):
+        """Select a BER-TLV EF and yield (tag, full_raw_tlv, error) per object."""
         self.channel.select(path)
         for tag in self.channel.retrieve_tags():
             try:

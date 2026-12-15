@@ -9,9 +9,11 @@ COLUMNS = ("source_file", "record_number", "status", "number", "timestamp",
 
 
 def _timestamp(value):
+    """Decode seven swapped-BCD SCTS octets to an offset-aware ISO timestamp."""
     if len(value) != 7:
         raise ValueError("truncated timestamp")
     def decimal(byte):
+        """Decode one swapped-BCD decimal, rejecting non-decimal nibbles."""
         a, b = byte & 15, byte >> 4
         if a > 9 or b > 9:
             raise ValueError("invalid timestamp")
@@ -24,6 +26,12 @@ def _timestamp(value):
 
 
 def _body(tpdu):
+    """Return (encoding, body) using DCS and UDL, excluding any UDH.
+
+    GSM text uses septet lengths and header fill bits; UCS-2/8-bit use octets.
+    Binary bodies are hex. Unsupported coding schemes and malformed lengths
+    raise rather than silently producing incomplete or incorrectly decoded text.
+    """
     dcs = tpdu.tp_dcs
     if dcs & 0xc0 == 0:
         if dcs & 0x20:
@@ -71,6 +79,11 @@ def _body(tpdu):
 
 
 def extract(card):
+    """Return (CSV rows, errors) for occupied DELIVER/SUBMIT SMS records.
+
+    Skip free slots even if stale bytes remain. Retain raw PDUs on decode
+    failures; detailed errors are sensitive and must not be logged by callers.
+    """
     rows, errors = [], []
     try:
         for number, raw, file, error in card.records(PATH):
@@ -83,9 +96,9 @@ def extract(card):
             try:
                 data = file.decode_record_hex(raw, number)
                 row["status"] = data["status"]
-                pdu = bytes.fromhex(data["remainder"])
                 if data["status"] == "free_space":
                     continue
+                pdu = bytes.fromhex(data["remainder"])
                 if data["direction"] not in ("mt", "mo"):
                     raise ValueError("unsupported or free SMS status")
                 if not pdu or pdu[0] + 1 >= len(pdu):

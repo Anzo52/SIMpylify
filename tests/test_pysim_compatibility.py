@@ -79,6 +79,26 @@ def test_runtime_channel_unknown_count_and_status_words():
     assert "6982" in records[0][3]
 
 
+@pytest.mark.parametrize("sw", ["6982", "6983"])
+@pytest.mark.parametrize("module", [contacts, sms])
+def test_legacy_extraction_stops_after_security_denial(sw, module):
+    """One denied EF read replaces hundreds of identical failed APDUs."""
+    class Denied(Commands):
+        def __init__(self):
+            self.calls = []
+
+        def read_record(self, fid, number):
+            self.calls.append(number)
+            raise SwMatchError(sw, "9000")
+
+    commands = Denied()
+    ef = EF_ADN() if module is contacts else EF_SMS()
+    rows, errors = module.extract(PySimCard(channel(ef, commands, 250)))
+    assert commands.calls == [1]
+    assert len(rows) == len(errors) == 1
+    assert sw in rows[0]["decoding_error"]
+
+
 def test_runtime_channel_real_tag_retrieval():
     lchan = channel(EF_MML(), Commands(objects={0x80: "80020102", 0x81: "8101ff"}))
     assert list(PySimCard(lchan).objects(multimedia.FILES[0][0])) == [

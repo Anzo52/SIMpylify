@@ -1,3 +1,5 @@
+"""Synthetic regressions for extraction, privacy, CSV, and CLI contracts."""
+
 import csv
 import sys
 import types
@@ -58,6 +60,34 @@ def test_contact_partial_and_extension():
     assert rows[1]["decoding_error"] == "bad"
     assert rows[2]["decoding_error"] == "locked"
     assert len(errors) == 2
+
+
+def test_shared_extensions_are_read_once_per_extraction():
+    decoder = Decoder({1: {"dialing_nr": "1", "ext1_record_id": 1},
+                       2: {"dialing_nr": "2", "ext1_record_id": 1}})
+    card = FakeCard([(1, "0000", decoder, None), (2, "0000", decoder, None)])
+    reads = []
+
+    def record(path, number):
+        reads.append((path, number))
+        return "02022143" + "ff" * 9, {"record_type": 2}
+
+    card.record = record
+    rows, errors = contacts.extract(card)
+    assert not errors
+    assert [row["telephone_number"] for row in rows] == ["11234", "21234"]
+    assert reads == [(contacts.EXT, 1)]
+    contacts.extract(card)
+    assert reads == [(contacts.EXT, 1), (contacts.EXT, 1)]
+
+
+def test_extension_cache_does_not_hide_cycles():
+    decoder = Decoder({1: {"dialing_nr": "1", "ext1_record_id": 1}})
+    card = FakeCard([(1, "0000", decoder, None)])
+    card.record = lambda path, number: ("02022143" + "ff" * 8 + "01", {"record_type": 2})
+    rows, errors = contacts.extract(card)
+    assert len(errors) == 1
+    assert "cyclic extension chain" in rows[0]["decoding_error"]
 
 
 def test_multimedia_partial_failure():

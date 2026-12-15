@@ -5,6 +5,11 @@ COLUMNS = ("source_file", "file_id", "file_type", "select_status", "read_status"
 
 
 def extract(card):
+    """Return (metadata rows, errors) without retaining any card payload.
+
+    Missing paths are inventory results, not errors. Read denials and unexpected
+    selection failures contribute errors so callers can return a nonzero status.
+    """
     rows, errors = [], []
     for _, row in card.files(probe=True):
         rows.append(row)

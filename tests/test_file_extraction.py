@@ -1,3 +1,5 @@
+"""Exercise known-file traversal with real pySim types and synthetic card I/O."""
+
 import json
 from contextlib import contextmanager
 from types import SimpleNamespace

@@ -7,6 +7,12 @@ COLUMNS = ("source_file", "record_number", "name", "telephone_number", "number_t
 
 
 def extract(card):
+    """Return (CSV rows, errors), retaining partial contacts and raw ADN data.
+
+    Decode ADN before selecting EXT1, then resolve extension chains with cycle
+    detection. Shared EXT1 records are read once per extraction; the cache never
+    persists across sessions. Errors may contain sensitive decoder details.
+    """
     rows, errors = [], []
     try:
         for number, raw, file, error in card.records(PATH):
@@ -42,6 +48,7 @@ def extract(card):
         errors.append(f"{PATH}: {exc}")
 
     # Resolve extensions after all ADN reads; selecting EXT1 changes the current EF.
+    extensions = {}
     for row in rows:
         if not row.get("extension_record"):
             continue
@@ -52,7 +59,9 @@ def extract(card):
                 if ext in seen:
                     raise ValueError("cyclic extension chain")
                 seen.add(ext)
-                raw, data = card.record(EXT, ext)
+                if ext not in extensions:
+                    extensions[ext] = card.record(EXT, ext)
+                raw, data = extensions[ext]
                 payload = bytes.fromhex(raw)
                 if len(payload) != 13 or (data["record_type"] & 3) != 2 or payload[1] > 10:
                     raise ValueError("unsupported or malformed extension record")

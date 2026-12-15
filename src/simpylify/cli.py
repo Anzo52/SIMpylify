@@ -10,6 +10,7 @@ from .extractors import contacts, multimedia, sms, inventory, files
 
 
 def parser():
+    """Build CLI options; inventory/generic export are explicitly opt-in."""
     result = argparse.ArgumentParser(description="Export accessible SIM records to CSV")
     result.add_argument("--reader", type=int, default=0, help="PC/SC reader index (default: 0)")
     result.add_argument("--output", type=Path, default=Path("."), help="output directory")
@@ -25,6 +26,13 @@ def parser():
 
 
 def main(argv=None):
+    """Extract selected categories and return 0 on success, 1 on any failure.
+
+    No flags retain the legacy three-category default. Output conflicts are
+    checked before opening the reader; individual category failures do not stop
+    later categories. Logs contain counts/types rather than extracted payloads.
+    Argparse handles invalid arguments by raising SystemExit with status 2.
+    """
     args = parser().parse_args(argv)
     logging.basicConfig(level=logging.DEBUG if args.verbose else logging.WARNING,
                         format="%(levelname)s: %(message)s")

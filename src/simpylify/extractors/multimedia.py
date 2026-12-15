@@ -7,6 +7,11 @@ COLUMNS = ("source_file", "file_id", "record_number", "tag", "decoded_metadata",
 
 
 def extract(card):
+    """Return (CSV rows, errors) containing full raw MML/MMDF BER-TLV objects.
+
+    Individual object failures preserve later objects. Selection/tag-list errors
+    are file-level errors with no fabricated payload row; metadata is not decoded.
+    """
     rows, errors = [], []
     for path, fid in FILES:
         try:

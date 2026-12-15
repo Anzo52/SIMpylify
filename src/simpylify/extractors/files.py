@@ -7,12 +7,19 @@ COLUMNS = ("source_file", "file_id", "file_type", "record_number", "tag",
 
 
 def _json_value(value):
+    """Represent upstream binary values as hex; reject unsupported JSON types."""
     if isinstance(value, (bytes, bytearray)):
         return value.hex()
     raise TypeError(f"Unsupported decoded JSON type: {type(value).__name__}")
 
 
 def extract(card):
+    """Return (CSV rows, sanitized errors) for known EFs and decoded payloads.
+
+    Read each EF immediately when the traversal yields it to preserve selection.
+    Keep missing-path metadata, raw bytes on decode failure, and one row per
+    record/object. BER-TLV decoding is structural, not message interpretation.
+    """
     from pySim.filesystem import CardDF, TransparentEF, LinFixedEF
 
     rows, errors = [], []
@@ -35,6 +42,7 @@ def extract(card):
                         elif isinstance(file, LinFixedEF):
                             decoded = file.decode_record_hex(raw, number)
                         else:
+                            # Use rawtag: the other upstream parser returns a tag dict.
                             from osmocom.tlv import bertlv_parse_one_rawtag
                             actual_tag, length, value, remainder = bertlv_parse_one_rawtag(bytes.fromhex(raw))
                             if actual_tag != tag or remainder or len(value) != length:

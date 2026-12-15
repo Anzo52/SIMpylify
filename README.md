@@ -2,7 +2,7 @@
 
 SIMpylify is a Python 3.11+ command-line tool that reads accessible legacy SIM files through PC/SC and exports records to CSV. It uses `pyscard` for PC/SC reader access and Osmocom's pySim APIs for card setup and SIM file operations. It is read-only and does not provide a PIN entry option.
 
-**Hardware validation:** Local Linux validation was performed on 2026-12-14 with an Alcor Micro AU9540 PC/SC reader and a present card. Contact and SMS extraction completed. EF.MML and EF.MMDF selection both returned pySim status `9404`, so those multimedia files were absent or not selectable in this card/profile and the extractor produced no multimedia rows. The audit used only read commands and removed temporary exported CSV files afterward. Card profiles, reader availability, permissions, and file access can still affect results.
+**Hardware validation:** Local Linux validation used an Alcor Micro AU9540 PC/SC reader. An earlier card/session completed contact and SMS extraction; multimedia selection returned `9404`. Later validation found 303 known paths and 164 successfully decoded generic data rows, while 71 files returned `6982` (security status not satisfied) and the multimedia directory returned `6a82` (file not found). Access depends on the card and session: earlier success does not guarantee a later read. All checks were read-only, and temporary payload exports were removed.
 
 ## Linux installation
 
@@ -111,7 +111,7 @@ for error in errors:
 
 ## Extracted files and CSV columns
 
-Contacts are read from `MF/DF.TELECOM/EF.ADN`; extension digits are resolved through `MF/DF.TELECOM/EF.EXT1` when possible. All-`ff` filler ADN records are skipped.
+Contacts are read from `MF/DF.TELECOM/EF.ADN`; extension digits are resolved through `MF/DF.TELECOM/EF.EXT1` when possible. All-`ff` filler ADN records are skipped. Shared extension records are cached only for the current extraction, reducing repeated card reads without carrying data between sessions. Extension cycles and invalid digits are reported.
 
 ```text
 source_file,record_number,name,telephone_number,number_type,extension_record,raw_record,decoding_error
@@ -135,6 +135,13 @@ SMS bodies using GSM 7-bit or UCS-2 are decoded to text. For an 8-bit body, `enc
 
 Record-level extraction problems are reported in `decoding_error` when a row is available; file-level errors are counted even when no row can be produced. CLI diagnostics report counts rather than exception details, which may contain extracted personal data. Python callers receive the detailed error list and should treat it as sensitive. A record with a decoding error may still be included in the CSV, with its raw data where available. If any extraction or output operation fails, the command exits with status **1**; it exits **0** when the selected extraction completes without reported errors. Invalid command-line arguments are handled by `argparse`.
 
+Contact and SMS record reads now stop after the first `6982` (security status not
+satisfied) or `6983` (authentication blocked) for a file. This reports one denied
+read instead of retrying every slot; it does not unlock the card or conceal the
+failure. Other record errors continue when the record count is known. Missing
+multimedia files still count as errors in the legacy multimedia extractor, unlike
+the explicit unavailable-path results in inventory/generic export.
+
 The current implementation uses pySim's record and object APIs for the listed legacy files. If a record count is unavailable it reads sequentially until a record-not-found status, up to 255 records. It does not resolve USIM phonebooks through PBR. Multimedia data is not semantically decoded. SMS support is limited to DELIVER and SUBMIT; compressed SMS, national-language shift tables, reserved/unsupported data coding schemes, and alphanumeric SMS addresses are not supported. Files requiring access the card does not provide may not be readable. No broader card or file coverage is implied.
 
 SIM exports can contain names, phone numbers, and messages. CSV files are created with owner-only permissions (`0600`) and should still be handled as sensitive data, restricted to trusted users, and removed when no longer needed.
@@ -145,4 +152,29 @@ Install the pinned pySim checkout and optional test dependency as above, then ru
 
 ```sh
 pytest
+```
+
+## Implementation and maintenance
+
+- The card adapter owns pySim's stateful file selection and read-only transport.
+  Consume each iterator before selecting another file; interleaving traversal or
+  record reads can invalidate the current EF selection.
+- Each extractor returns `(rows, errors)` and defines its CSV `COLUMNS`.
+  Partial results and raw data are retained where possible; generic decoding
+  errors expose exception types rather than payload-bearing exception messages.
+- CSV output accepts row iterables, validates extra fields, and uses exclusive
+  creation unless `--overwrite` is selected. Write failures may leave partial
+  files; check the exit status before using an export.
+- Performance improvements target redundant card operations: denied-file reads
+  terminate early, unavailable subtrees are not selected, and shared EXT1 reads
+  are reused within an extraction. Free SMS slots are skipped before converting
+  stale payload hex. No persistent card-data cache or authentication is added.
+
+Regression tests use installed Osmocom decoders with synthetic transport I/O.
+They assert read-call counts, cache lifetime, extension-cycle detection, partial
+failure behavior, output schemas, and sensitive-log suppression. Run the complete
+suite from the repository root:
+
+```sh
+.venv/bin/python -m pytest
 ```
