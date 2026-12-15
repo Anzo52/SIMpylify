@@ -179,3 +179,27 @@ def test_cli_default_writes_all_headers(tmp_path, monkeypatch):
     for name, module in (("contacts", contacts), ("multimedia", multimedia), ("sms", sms)):
         with (tmp_path / (name + ".csv")).open(newline="", encoding="utf-8") as stream:
             assert next(csv.reader(stream)) == list(module.COLUMNS)
+
+
+def test_cli_does_not_log_extraction_error_details(tmp_path, monkeypatch, caplog):
+    @contextmanager
+    def opened(index):
+        yield object()
+
+    monkeypatch.setattr(cli, "open_card", opened)
+    monkeypatch.setattr(contacts, "extract", lambda card: ([], ["private message content"]))
+    assert cli.main(["--output", str(tmp_path), "--contacts", "--verbose"]) == 1
+    assert "private message content" not in caplog.text
+    assert "1 extraction errors" in caplog.text
+
+
+def test_cli_does_not_log_card_error_details(tmp_path, monkeypatch, caplog):
+    @contextmanager
+    def opened(index):
+        raise CardError("private message content")
+        yield
+
+    monkeypatch.setattr(cli, "open_card", opened)
+    assert cli.main(["--output", str(tmp_path), "--sms"]) == 1
+    assert "private message content" not in caplog.text
+    assert "Card or reader operation failed" in caplog.text

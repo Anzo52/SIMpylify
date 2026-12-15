@@ -20,7 +20,16 @@ def extract(card):
                 if raw and set(bytes.fromhex(raw)) == {255}:
                     continue
                 data = file.decode_record_hex(raw, number)
-                row.update(name=data.get("alpha_id"), telephone_number=data.get("dialing_nr"),
+                length = data.get("len_of_bcd")
+                digits = data.get("dialing_nr")
+                if length is not None:
+                    if length == 255:
+                        digits = ""
+                    elif not 1 <= length <= 11:
+                        raise ValueError("invalid ADN BCD length")
+                    else:
+                        digits = (digits or "")[:2 * (length - 1)]
+                row.update(name=data.get("alpha_id"), telephone_number=digits,
                            number_type=(data.get("ton_npi") or {}).get("type_of_number"))
                 ext = data.get("ext1_record_id")
                 if ext not in (None, 0, 255):
@@ -48,7 +57,9 @@ def extract(card):
                 if len(payload) != 13 or (data["record_type"] & 3) != 2 or payload[1] > 10:
                     raise ValueError("unsupported or malformed extension record")
                 digits = "".join(f"{b & 15:x}{b >> 4:x}" for b in payload[2:2 + payload[1]])
-                digits = digits.rstrip("f").replace("a", "*").replace("b", "#")
+                if "f" in digits[:-1] or any(c in "cde" for c in digits):
+                    raise ValueError("invalid extension digits")
+                digits = digits.removesuffix("f").replace("a", "*").replace("b", "#")
                 row["telephone_number"] = (row.get("telephone_number") or "") + digits
                 ext = payload[12]
         except Exception as exc:

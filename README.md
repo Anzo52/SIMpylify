@@ -16,20 +16,19 @@ sudo systemctl enable --now pcscd
 
 To check whether PC/SC detects a reader, run `pcsc_scan` and stop it with Ctrl+C.
 
-From the SIMpylify repository root, clone **Osmocom's pySim source repository** beside this checkout. Do not install the unrelated `pySim` package from PyPI. Create and activate a virtual environment, install the upstream checkout's requirements, expose its source root on `PYTHONPATH`, then install SIMpylify:
+From the SIMpylify repository root, clone **Osmocom's pySim source repository** beside this checkout. Do not install the unrelated `pySim` package from PyPI. The tested upstream revision is `eefd288693c4f64a9804105214192306e2fe64fb` (2026-12-08). Create and activate a virtual environment, then install that checkout and SIMpylify:
 
 ```sh
 git clone https://github.com/osmocom/pysim.git ../pysim
+git -C ../pysim checkout --detach eefd288693c4f64a9804105214192306e2fe64fb
 python3 -m venv .venv
 . .venv/bin/activate
-python -m pip install -r ../pysim/requirements.txt
-export PYTHONPATH="$(realpath ../pysim)${PYTHONPATH:+:$PYTHONPATH}"
-python -m pip install -e '.[test]'
+python -m pip install -e ../pysim -e '.[test]'
 ```
 
-`requirements.txt` lists SIMpylify's runtime dependencies for environments that need to install them without installing the project. The editable install above reads the same dependencies from `pyproject.toml` and also installs the optional test dependency.
+If the checkout or virtual environment already exists, reuse it rather than overwriting it; check for local changes before switching the pySim revision. `requirements.txt` installs this project from `pyproject.toml`, the single source of its runtime dependencies. pySim must still be installed separately from the pinned checkout. Transitive dependencies are not locked.
 
-Keep the `PYTHONPATH` setting in effect when running SIMpylify. Its card adapter uses `pySim.app.init_card` and `pySim.transport.pcsc.PcscSimLink`. These are upstream APIs; changes to pySim can affect compatibility.
+The card adapter uses `pySim.app.init_card` and `pySim.transport.pcsc.PcscSimLink`. These are upstream APIs; other pySim revisions may differ.
 
 ## Usage
 
@@ -47,7 +46,7 @@ simpylify --reader 0 --output ./sim-export --contacts --sms --verbose --overwrit
 
 With no category flags, SIMpylify extracts **all three** categories: contacts, multimedia, and SMS. Supplying one or more of `--contacts`, `--multimedia`, or `--sms` filters the run to only those categories. The output directory is created if needed. The tool writes `contacts.csv`, `multimedia.csv`, and/or `sms.csv` as selected, with a header row even if a CSV has no data rows. Existing selected CSV files are not replaced unless `--overwrite` is given.
 
-`--verbose` enables diagnostic logging. A normal run prints a record/error count and output path for each selected category.
+`--verbose` enables diagnostic logging. pySim logging is suppressed to avoid logging card data, including raw APDU responses. A normal run prints a record/error count and output path for each selected category.
 
 ### Python module usage
 
@@ -73,13 +72,13 @@ Contacts are read from `MF/DF.TELECOM/EF.ADN`; extension digits are resolved thr
 source_file,record_number,name,telephone_number,number_type,extension_record,raw_record,decoding_error
 ```
 
-Multimedia objects are read from `MF/DF.TELECOM/DF.MULTIMEDIA/EF.MML` and `EF.MMDF` using pySim's tag/data retrieval, with file IDs `4f47` and `4f48`. The payload is exported as raw data; metadata is not decoded.
+Multimedia objects are read from `MF/DF.TELECOM/DF.MULTIMEDIA/EF.MML` and `EF.MMDF` using pySim's tag/data retrieval, with file IDs `4f47` and `4f48`. `raw_data` contains the complete hex-encoded BER-TLV object, including tag and length; metadata is not decoded. These are objects, not records, so `record_number` is empty.
 
 ```text
 source_file,file_id,record_number,tag,decoded_metadata,raw_data,decoding_error
 ```
 
-SMS records are read from `MF/DF.TELECOM/EF.SMS`. DELIVER and SUBMIT TPDUs are decoded for status, number, timestamp where present, and body. Free slots with empty or all-`ff` data are skipped.
+SMS records are read from `MF/DF.TELECOM/EF.SMS`. DELIVER and SUBMIT TPDUs are decoded for status, number, timestamp where present, and body. Free slots are skipped even when they contain stale data.
 
 ```text
 source_file,record_number,status,number,timestamp,body,encoding,raw_pdu,decoding_error
@@ -89,15 +88,15 @@ SMS bodies using GSM 7-bit or UCS-2 are decoded to text. For an 8-bit body, `enc
 
 ## Errors and limitations
 
-Record-level and file-level extraction problems are reported in `decoding_error` when a row is available, and as diagnostics otherwise. A record with a decoding error may still be included in the CSV, with its raw data where available. If any extraction or output operation fails, the command exits with status **1**; it exits **0** when the selected extraction completes without reported errors. Invalid command-line arguments are handled by `argparse`.
+Record-level extraction problems are reported in `decoding_error` when a row is available; file-level errors are counted even when no row can be produced. CLI diagnostics report counts rather than exception details, which may contain extracted personal data. Python callers receive the detailed error list and should treat it as sensitive. A record with a decoding error may still be included in the CSV, with its raw data where available. If any extraction or output operation fails, the command exits with status **1**; it exits **0** when the selected extraction completes without reported errors. Invalid command-line arguments are handled by `argparse`.
 
-The current implementation uses pySim's record and object APIs for the listed legacy files. It does not resolve USIM phonebooks through PBR. Multimedia data is not semantically decoded. SMS support is limited to DELIVER and SUBMIT; compressed SMS, national-language shift tables, reserved/unsupported data coding schemes, and alphanumeric SMS addresses are not supported. Files requiring access the card does not provide may not be readable. No broader card or file coverage is implied.
+The current implementation uses pySim's record and object APIs for the listed legacy files. If a record count is unavailable it reads sequentially until a record-not-found status, up to 255 records. It does not resolve USIM phonebooks through PBR. Multimedia data is not semantically decoded. SMS support is limited to DELIVER and SUBMIT; compressed SMS, national-language shift tables, reserved/unsupported data coding schemes, and alphanumeric SMS addresses are not supported. Files requiring access the card does not provide may not be readable. No broader card or file coverage is implied.
 
 SIM exports can contain names, phone numbers, and messages. Handle the output as sensitive data, restrict access, and remove it when no longer needed.
 
 ## Tests
 
-Install the optional test dependency with `pip install -e '.[test]'`, then run:
+Install the pinned pySim checkout and optional test dependency as above, then run:
 
 ```sh
 pytest

@@ -43,13 +43,24 @@ def main(argv=None):
                     output = args.output / (name + ".csv")
                     write_csv(output, module.COLUMNS, rows, args.overwrite)
                     print(f"{name}: {len(rows)} records, {len(errors)} errors -> {output}")
-                    for error in errors:
-                        logging.warning("%s", error)
+                    if errors:
+                        logging.warning("%s: %d extraction errors; record details are in the CSV where available",
+                                        name, len(errors))
                     total_errors += len(errors)
                 except Exception as exc:
                     total_errors += 1
-                    logging.error("%s: %s", name, exc)
+                    logging.error("%s: operation failed (%s)", name, type(exc).__name__)
         return 1 if total_errors else 0
-    except (OSError, CardError) as exc:
+    except CardError as exc:
+        message = str(exc)
+        if (message == "No PC/SC readers found" or
+                message == "Unsupported card profile" or
+                message == "Install pyscard and Osmocom pySim and its dependencies" or
+                message.startswith("Reader index ") and " is out of range (found " in message):
+            logging.error("%s", message)
+        else:
+            logging.error("Card or reader operation failed (%s); details withheld", type(exc.__cause__ or exc).__name__)
+        return 1
+    except OSError as exc:
         logging.error("%s", exc)
         return 1

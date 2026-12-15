@@ -84,7 +84,7 @@ def extract(card):
                 data = file.decode_record_hex(raw, number)
                 row["status"] = data["status"]
                 pdu = bytes.fromhex(data["remainder"])
-                if data["status"] == "free_space" and (not pdu or set(pdu) <= {0xff}):
+                if data["status"] == "free_space":
                     continue
                 if data["direction"] not in ("mt", "mo"):
                     raise ValueError("unsupported or free SMS status")
