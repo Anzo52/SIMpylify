@@ -10,7 +10,7 @@ import pytest
 
 from simpylify import cli
 from simpylify.card import CardError, PySimCard, select_reader
-from simpylify.exporters.csv import write_csv
+from simpylify.exporters.csv import CSVSchemaError, write_csv
 from simpylify.extractors import contacts, multimedia, sms, inventory, files
 
 
@@ -169,25 +169,43 @@ def test_malformed_contact_does_not_stop_later_records():
     assert len(errors) == 1
 
 
-def test_csv_schema_quoting_and_overwrite(tmp_path):
+def test_csv_schema_quoting_and_append(tmp_path):
     path = tmp_path / "contacts.csv"
     write_csv(path, contacts.COLUMNS, [{"name": "A, B\nC", "record_number": 1}])
     with path.open(encoding="utf-8", newline="") as stream:
         reader = csv.DictReader(stream)
         assert tuple(reader.fieldnames) == contacts.COLUMNS
         assert next(reader)["name"] == "A, B\nC"
-    with pytest.raises(FileExistsError):
-        write_csv(path, contacts.COLUMNS, [])
-    write_csv(path, contacts.COLUMNS, [], overwrite=True)
-    assert path.read_text().splitlines() == [",".join(contacts.COLUMNS)]
+    write_csv(path, contacts.COLUMNS, [{"name": "Second"}])
+    with path.open(encoding="utf-8", newline="") as stream:
+        rows = list(csv.DictReader(stream))
+    assert [row["name"] for row in rows] == ["A, B\nC", "Second"]
     assert path.stat().st_mode & 0o777 == 0o600
+
+
+@pytest.mark.parametrize("contents", ["", "wrong,header\n", "name,record_number"])
+def test_csv_rejects_incompatible_existing_files(tmp_path, contents):
+    path = tmp_path / "contacts.csv"
+    path.write_text(contents, encoding="utf-8")
+    with pytest.raises(CSVSchemaError):
+        write_csv(path, contacts.COLUMNS, [])
+    assert path.read_text(encoding="utf-8") == contents
+
+
+def test_csv_rejects_unterminated_valid_header(tmp_path):
+    path = tmp_path / "contacts.csv"
+    contents = ",".join(contacts.COLUMNS)
+    path.write_text(contents, encoding="utf-8")
+    with pytest.raises(CSVSchemaError, match="incomplete final line"):
+        write_csv(path, contacts.COLUMNS, [{"name": "new"}])
+    assert path.read_text(encoding="utf-8") == contents
 
 
 def test_cli_filters_and_partial_failure(tmp_path, monkeypatch, capsys):
     @contextmanager
     def opened(index):
         assert index == 2
-        yield object()
+        yield SimpleNamespace(card_id=lambda: "card-a")
     monkeypatch.setattr(cli, "open_card", opened)
     monkeypatch.setattr(contacts, "extract", lambda card: ([], ["unavailable"]))
     monkeypatch.setattr(sms, "extract", lambda card: ([{"body": "Hello"}], []))
@@ -196,7 +214,9 @@ def test_cli_filters_and_partial_failure(tmp_path, monkeypatch, capsys):
     assert (tmp_path / "sms.csv").exists()
     assert not (tmp_path / "multimedia.csv").exists()
     assert "sms: 1 records" in capsys.readouterr().out
-    assert cli.main(["--reader", "2", "--output", str(tmp_path), "--sms"]) == 1
+    assert cli.main(["--reader", "2", "--output", str(tmp_path), "--sms"]) == 0
+    with (tmp_path / "sms.csv").open(newline="", encoding="utf-8") as stream:
+        assert [row["card_id"] for row in csv.DictReader(stream)] == ["card-a", "card-a"]
 
 
 @pytest.mark.parametrize("arguments,directory", [([], "sim-export"), (["--output", "custom"], "custom")])
@@ -204,7 +224,7 @@ def test_cli_default_writes_all_headers(tmp_path, monkeypatch, arguments, direct
     @contextmanager
     def opened(index):
         assert index == 0
-        yield object()
+        yield SimpleNamespace(card_id=lambda: "card-a")
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(cli, "open_card", opened)
     modules = (contacts, multimedia, sms, inventory, files)
@@ -217,7 +237,7 @@ def test_cli_default_writes_all_headers(tmp_path, monkeypatch, arguments, direct
     }
     for name, module in zip(("contacts", "multimedia", "sms", "inventory", "files"), modules):
         with (output / (name + ".csv")).open(newline="", encoding="utf-8") as stream:
-            assert next(csv.reader(stream)) == list(module.COLUMNS)
+            assert next(csv.reader(stream)) == ["card_id", *module.COLUMNS]
 
 
 def test_cli_all_runs_every_mode_and_passes_explicit_paths(tmp_path, monkeypatch):
@@ -226,7 +246,7 @@ def test_cli_all_runs_every_mode_and_passes_explicit_paths(tmp_path, monkeypatch
     @contextmanager
     def opened(index):
         assert index == 2
-        yield object()
+        yield SimpleNamespace(card_id=lambda: "card-a")
 
     monkeypatch.setattr(cli, "open_card", opened)
     modules = (contacts, multimedia, sms, inventory, files)
@@ -249,10 +269,10 @@ def test_cli_all_runs_every_mode_and_passes_explicit_paths(tmp_path, monkeypatch
     assert calls == list(modules[:-1]) + [(files, ["MF/6f99"])]
     for name, module in zip(("contacts", "multimedia", "sms", "inventory", "files"), modules):
         with (tmp_path / (name + ".csv")).open(newline="", encoding="utf-8") as stream:
-            assert next(csv.reader(stream)) == list(module.COLUMNS)
+            assert next(csv.reader(stream)) == ["card_id", *module.COLUMNS]
 
 
-def test_cli_all_preserves_existing_output_and_returns_failure(tmp_path, monkeypatch):
+def test_cli_all_rejects_legacy_schema_before_opening_reader(tmp_path, monkeypatch):
     existing = tmp_path / "inventory.csv"
     existing.write_text("keep", encoding="utf-8")
 
@@ -266,30 +286,49 @@ def test_cli_all_preserves_existing_output_and_returns_failure(tmp_path, monkeyp
     assert existing.read_text(encoding="utf-8") == "keep"
 
 
-def test_cli_default_continues_after_failure_and_overwrites_only_when_requested(tmp_path, monkeypatch):
+def test_cli_default_continues_after_failure_and_appends_multiple_cards(tmp_path, monkeypatch):
+    current_card = ["card-a"]
     @contextmanager
     def opened(index):
-        yield object()
+        yield SimpleNamespace(card_id=lambda: current_card[0])
 
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(cli, "open_card", opened)
     for module in (multimedia, sms, inventory, files):
-        monkeypatch.setattr(module, "extract", lambda card: ([], []))
-    monkeypatch.setattr(contacts, "extract", lambda card: ([], ["unavailable"]))
+        monkeypatch.setattr(module, "extract", lambda card: ([{}], []))
+    monkeypatch.setattr(contacts, "extract", lambda card: ([{}], ["unavailable"]))
     assert cli.main([]) == 1
     output = tmp_path / "sim-export"
     assert (output / "files.csv").exists()
-    (output / "files.csv").write_text("keep", encoding="utf-8")
+    current_card[0] = "card-b"
     assert cli.main([]) == 1
-    assert (output / "files.csv").read_text(encoding="utf-8") == "keep"
-    assert cli.main(["--overwrite"]) == 1
-    assert (output / "files.csv").read_text(encoding="utf-8").startswith("source_file,")
+    for name in ("contacts", "multimedia", "sms", "inventory", "files"):
+        with (output / (name + ".csv")).open(newline="", encoding="utf-8") as stream:
+            assert [row["card_id"] for row in csv.DictReader(stream)] == ["card-a", "card-b"]
+
+
+def test_cli_card_identity_failure_and_manual_label(tmp_path, monkeypatch, caplog):
+    @contextmanager
+    def opened(index):
+        def fail():
+            raise CardError("Unable to read a valid ICCID; use --card-id to supply a label")
+        yield SimpleNamespace(card_id=fail)
+
+    monkeypatch.setattr(cli, "open_card", opened)
+    monkeypatch.setattr(sms, "extract", lambda card: ([{"body": "Hello"}], []))
+    assert cli.main(["--output", str(tmp_path), "--sms"]) == 1
+    assert not (tmp_path / "sms.csv").exists()
+    assert "--card-id" in caplog.text
+    assert cli.main(["--output", str(tmp_path), "--sms", "--card-id", "manual-card"]) == 0
+    with (tmp_path / "sms.csv").open(newline="", encoding="utf-8") as stream:
+        assert next(csv.DictReader(stream))["card_id"] == "manual-card"
+    assert "manual-card" not in caplog.text
 
 
 def test_cli_does_not_log_extraction_error_details(tmp_path, monkeypatch, caplog):
     @contextmanager
     def opened(index):
-        yield object()
+        yield SimpleNamespace(card_id=lambda: "card-a")
 
     monkeypatch.setattr(cli, "open_card", opened)
     monkeypatch.setattr(contacts, "extract", lambda card: ([], ["private message content"]))

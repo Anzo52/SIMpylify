@@ -40,8 +40,24 @@ simpylify
 
 This writes `contacts.csv`, `multimedia.csv`, `sms.csv`, `inventory.csv`, and
 `files.csv`. The directory is created if needed; each selected CSV gets a header
-even if it has no data rows. Existing selected files are never replaced unless
-`--overwrite` is given. These exports may contain sensitive personal data.
+even if it has no data rows. Existing compatible CSVs are appended, not replaced.
+Every row has a `card_id` column containing the ICCID read from the card. Running
+the command again appends another snapshot, even for the same card; it does not
+deduplicate records. These exports contain sensitive identifiers and may contain
+personal data.
+
+If the ICCID cannot be read, extraction stops without writing CSV rows. When
+you know which card is inserted, you can instead supply a stable, nonempty
+label with `simpylify --card-id my-card`. Use a different label for each card;
+SIMpylify cannot verify a manually supplied label. Command-line arguments may be
+visible in shell history and process listings, so avoid using sensitive values
+as manual labels.
+
+CSVs from versions without `card_id`, files with a different header, empty
+existing files, and files with an incomplete final line are not modified.
+Archive those files or choose a new `--output` directory before exporting; the
+tool cannot reliably assign old rows to a card. Do not run simultaneous exports
+to the same directory.
 
 Select a different reader or output directory, or filter to specific modes:
 
@@ -75,7 +91,7 @@ Descendants of unavailable directories are marked `ancestor_unavailable`;
 applications without a filesystem are marked `no_filesystem`.
 
 ```text
-source_file,file_id,file_type,select_status,read_status,decoding_error
+card_id,source_file,file_id,file_type,select_status,read_status,decoding_error
 ```
 
 `--files` writes `files.csv`, reading full accessible transparent files, records,
@@ -86,7 +102,7 @@ If decoding fails, raw data is retained and the row reports the exception type,
 without logging potentially sensitive exception text.
 
 ```text
-source_file,file_id,file_type,record_number,tag,select_status,read_status,raw_data,decoded_data,decoding_error
+card_id,source_file,file_id,file_type,record_number,tag,select_status,read_status,raw_data,decoded_data,decoding_error
 ```
 
 Missing files (`6a82`/`9404`) are recorded as unavailable, not extraction failures
@@ -100,7 +116,7 @@ This is a known-profile inventory, **not exhaustive discovery** of undocumented
 file IDs. A successful inventory probe does not prove every byte or record is
 readable. Neither mode verifies PINs, authenticates, or bypasses access controls.
 Generic exports can contain identifiers and other sensitive data. Both output
-files have owner-only `0600` permissions and obey `--overwrite` protection.
+files have owner-only `0600` permissions and are appended on subsequent runs.
 
 Use repeatable `--file-path` to include additional known numeric FID paths in
 `files.csv`; it implies `--files`, so the standard profile is also exported.
@@ -139,19 +155,19 @@ for error in errors:
 Contacts are read from `MF/DF.TELECOM/EF.ADN`; extension digits are resolved through `MF/DF.TELECOM/EF.EXT1` when possible. All-`ff` filler ADN records are skipped. Shared extension records are cached only for the current extraction, reducing repeated card reads without carrying data between sessions. Extension cycles and invalid digits are reported.
 
 ```text
-source_file,record_number,name,telephone_number,number_type,extension_record,raw_record,decoding_error
+card_id,source_file,record_number,name,telephone_number,number_type,extension_record,raw_record,decoding_error
 ```
 
 Multimedia objects are read from `MF/DF.TELECOM/DF.MULTIMEDIA/EF.MML` and `EF.MMDF` using pySim's tag/data retrieval, with file IDs `4f47` and `4f48`. `raw_data` contains the complete hex-encoded BER-TLV object, including tag and length; metadata is not decoded. These are objects, not records, so `record_number` is empty.
 
 ```text
-source_file,file_id,record_number,tag,decoded_metadata,raw_data,decoding_error
+card_id,source_file,file_id,record_number,tag,decoded_metadata,raw_data,decoding_error
 ```
 
 SMS records are read from `MF/DF.TELECOM/EF.SMS`. DELIVER and SUBMIT TPDUs are decoded for status, number, timestamp where present, and body. Free slots are skipped even when they contain stale data.
 
 ```text
-source_file,record_number,status,number,timestamp,body,encoding,raw_pdu,decoding_error
+card_id,source_file,record_number,status,number,timestamp,body,encoding,raw_pdu,decoding_error
 ```
 
 SMS bodies using GSM 7-bit or UCS-2 are decoded to text. For an 8-bit body, `encoding` is `8-bit` and `body` contains the user-data bytes as lowercase hexadecimal, not decoded text. `raw_pdu` preserves the raw PDU data for exported records.
@@ -187,9 +203,10 @@ pytest
 - Each extractor returns `(rows, errors)` and defines its CSV `COLUMNS`.
   Partial results and raw data are retained where possible; generic decoding
   errors expose exception types rather than payload-bearing exception messages.
-- CSV output accepts row iterables, validates extra fields, and uses exclusive
-  creation unless `--overwrite` is selected. Write failures may leave partial
-  files; check the exit status before using an export.
+- CSV output accepts row iterables, validates extra fields and existing headers,
+  and appends rows labeled with the ICCID or supplied card label. Extractor
+  `COLUMNS` remain independent of the CLI-added `card_id` column. Write
+  failures may leave partial files; check the exit status before using an export.
 - Performance improvements target redundant card operations: denied-file reads
   terminate early, unavailable subtrees are not selected, and shared EXT1 reads
   are reused within an extraction. Free SMS slots are skipped before converting

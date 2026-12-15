@@ -78,6 +78,20 @@ class PySimCard:
         """Use an initialized runtime channel without opening another channel."""
         self.channel = channel
 
+    def card_id(self):
+        """Read and validate the card's ICCID without logging its value."""
+        try:
+            self.channel.select("MF/EF.ICCID")
+            raw, sw = self.channel.read_binary(length=10)
+            if sw.lower() != "9000" or len(raw) != 20:
+                raise ValueError("invalid ICCID response")
+            iccid = self.channel.selected_file.decode_hex(raw)["iccid"]
+            if not isinstance(iccid, str) or not 18 <= len(iccid) <= 20 or not iccid.isascii() or not iccid.isdecimal():
+                raise ValueError("invalid ICCID")
+            return iccid
+        except Exception as exc:
+            raise CardError("Unable to read a valid ICCID; use --card-id to supply a label") from exc
+
     def files(self, probe=False):
         """Yield (file, metadata) for known paths, not undiscovered file IDs.
 

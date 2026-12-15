@@ -5,13 +5,13 @@ import logging
 from pathlib import Path
 
 from .card import CardError, open_card
-from .exporters.csv import write_csv
+from .exporters.csv import CSVSchemaError, validate_csv, write_csv
 from .extractors import contacts, multimedia, sms, inventory, files
 
 
 def parser():
     """Build CLI options for full or explicitly filtered extraction."""
-    result = argparse.ArgumentParser(description="Export accessible SIM records to CSV")
+    result = argparse.ArgumentParser(description="Append accessible SIM records to CSV (all modes by default)")
     result.add_argument("--reader", type=int, default=0, help="PC/SC reader index (default: 0)")
     result.add_argument("--output", type=Path, default=Path("./sim-export"),
                         help="output directory (default: ./sim-export)")
@@ -25,7 +25,8 @@ def parser():
                         help="run contacts, multimedia, SMS, inventory and generic file extraction")
     result.add_argument("--file-path", action="append", default=[], metavar="PATH",
                         help="also export an explicit MF/ or application path; repeatable (implies --files)")
-    result.add_argument("--overwrite", action="store_true", help="replace existing CSV files")
+    result.add_argument("--card-id", metavar="LABEL",
+                        help="use a user-supplied card label instead of reading ICCID")
     result.add_argument("--verbose", action="store_true", help="show diagnostic details")
     return result
 
@@ -33,12 +34,14 @@ def parser():
 def main(argv=None):
     """Extract selected categories and return 0 on success, 1 on any failure.
 
-    No category flags select all modes. Output conflicts are
-    checked before opening the reader; individual category failures do not stop
+    No category flags select all modes. Existing schemas are checked before
+    opening the reader; individual category failures do not stop
     later categories. Logs contain counts/types rather than extracted payloads.
     Argparse handles invalid arguments by raising SystemExit with status 2.
     """
     args = parser().parse_args(argv)
+    if args.card_id is not None and not args.card_id.strip():
+        parser().error("--card-id must not be empty")
     if args.file_path:
         args.files = True
     logging.basicConfig(level=logging.DEBUG if args.verbose else logging.WARNING,
@@ -50,13 +53,16 @@ def main(argv=None):
                 if args.all or getattr(args, name) or not filtered}
     try:
         args.output.mkdir(parents=True, exist_ok=True)
-        if not args.overwrite:
-            existing = [str(args.output / (name + ".csv")) for name in selected
-                        if (args.output / (name + ".csv")).exists()]
-            if existing:
-                raise FileExistsError("Output exists (use --overwrite): " + ", ".join(existing))
+        for name, module in selected.items():
+            try:
+                validate_csv(args.output / (name + ".csv"), ("card_id", *module.COLUMNS))
+            except CSVSchemaError as exc:
+                logging.error("%s.csv: %s; use a new output directory or archive the old file",
+                              name, exc)
+                return 1
         total_errors = 0
         with open_card(args.reader) as card:
+            card_id = args.card_id if args.card_id is not None else card.card_id()
             for name, module in selected.items():
                 try:
                     if name == "files" and args.file_path:
@@ -64,7 +70,8 @@ def main(argv=None):
                     else:
                         rows, errors = module.extract(card)
                     output = args.output / (name + ".csv")
-                    write_csv(output, module.COLUMNS, rows, args.overwrite)
+                    write_csv(output, ("card_id", *module.COLUMNS),
+                              ({"card_id": card_id, **row} for row in rows))
                     print(f"{name}: {len(rows)} records, {len(errors)} errors -> {output}")
                     if errors:
                         logging.warning("%s: %d extraction errors; record details are in the CSV where available",
@@ -79,6 +86,7 @@ def main(argv=None):
         if (message == "No PC/SC readers found" or
                 message == "Unsupported card profile" or
                 message == "Install pyscard and Osmocom pySim and its dependencies" or
+                message == "Unable to read a valid ICCID; use --card-id to supply a label" or
                 message.startswith("Reader index ") and " is out of range (found " in message):
             logging.error("%s", message)
         else:

@@ -118,7 +118,7 @@ def test_cli_selected_generic_modes(tmp_path, monkeypatch):
     def opened(index):
         yield PySimCard(Channel())
     monkeypatch.setattr(cli, "open_card", opened)
-    assert cli.main(["--inventory", "--files", "--output", str(tmp_path)]) == 1
+    assert cli.main(["--inventory", "--files", "--card-id", "test-card", "--output", str(tmp_path)]) == 1
     assert {path.name for path in tmp_path.iterdir()} == {"inventory.csv", "files.csv"}
     assert all(path.stat().st_mode & 0o777 == 0o600 for path in tmp_path.iterdir())
 
@@ -228,6 +228,6 @@ def test_cli_explicit_path_implies_files(tmp_path, monkeypatch):
     def opened(index):
         yield PySimCard(ExplicitChannel())
     monkeypatch.setattr(cli, "open_card", opened)
-    assert cli.main(["--file-path", "MF/6f99", "--output", str(tmp_path)]) == 1
+    assert cli.main(["--file-path", "MF/6f99", "--card-id", "test-card", "--output", str(tmp_path)]) == 1
     assert sorted(path.name for path in tmp_path.iterdir()) == ["files.csv"]
     assert "EF.6F99" in (tmp_path / "files.csv").read_text()

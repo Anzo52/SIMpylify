@@ -10,9 +10,9 @@ from pySim.filesystem import CardMF
 from pySim.runtime import RuntimeLchan
 from pySim.sms import AddressField, SMS_DELIVER, SMS_SUBMIT
 from pySim.ts_31_102_telecom import EF_MML
-from pySim.ts_51_011 import DF_TELECOM, EF_ADN, EF_EXT, EF_SMS
+from pySim.ts_51_011 import DF_TELECOM, EF_ADN, EF_EXT, EF_ICCID, EF_SMS
 
-from simpylify.card import PySimCard
+from simpylify.card import CardError, PySimCard
 from simpylify.extractors import contacts, multimedia, sms
 
 
@@ -39,6 +39,33 @@ def channel(file, commands, count=None):
     lchan.scc = commands
     lchan.select = lambda path: None
     return lchan
+
+
+def test_card_id_reads_iccid_with_real_runtime_and_decoder():
+    class BinaryCommands:
+        def read_binary(self, fid, length, offset):
+            assert (fid, length, offset) == ("2fe2", 10, 0)
+            return "981032547698103254f6", "9000"
+
+    lchan = channel(EF_ICCID(), BinaryCommands())
+    paths = []
+    lchan.select = paths.append
+    assert PySimCard(lchan).card_id() == "8901234567890123456"
+    assert paths == ["MF/EF.ICCID"]
+
+
+@pytest.mark.parametrize("data,sw", [
+    ("ffff", "9000"),
+    ("ff" * 10, "9000"),
+    ("981032547698103254f6", "6982"),
+])
+def test_card_id_rejects_invalid_or_denied_data(data, sw):
+    class BinaryCommands:
+        def read_binary(self, fid, length, offset):
+            return data, sw
+
+    with pytest.raises(CardError, match="Unable to read a valid ICCID"):
+        PySimCard(channel(EF_ICCID(), BinaryCommands())).card_id()
 
 
 def test_real_record_and_extension_decoders():
