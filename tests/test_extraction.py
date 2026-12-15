@@ -11,7 +11,7 @@ import pytest
 from simpylify import cli
 from simpylify.card import CardError, PySimCard, select_reader
 from simpylify.exporters.csv import write_csv
-from simpylify.extractors import contacts, multimedia, sms
+from simpylify.extractors import contacts, multimedia, sms, inventory, files
 
 
 class Decoder:
@@ -199,17 +199,91 @@ def test_cli_filters_and_partial_failure(tmp_path, monkeypatch, capsys):
     assert cli.main(["--reader", "2", "--output", str(tmp_path), "--sms"]) == 1
 
 
-def test_cli_default_writes_all_headers(tmp_path, monkeypatch):
+@pytest.mark.parametrize("arguments,directory", [([], "sim-export"), (["--output", "custom"], "custom")])
+def test_cli_default_writes_all_headers(tmp_path, monkeypatch, arguments, directory):
+    @contextmanager
+    def opened(index):
+        assert index == 0
+        yield object()
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(cli, "open_card", opened)
+    modules = (contacts, multimedia, sms, inventory, files)
+    for module in modules:
+        monkeypatch.setattr(module, "extract", lambda card: ([], []))
+    assert cli.main(arguments) == 0
+    output = tmp_path / directory
+    assert {path.name for path in output.iterdir()} == {
+        "contacts.csv", "multimedia.csv", "sms.csv", "inventory.csv", "files.csv"
+    }
+    for name, module in zip(("contacts", "multimedia", "sms", "inventory", "files"), modules):
+        with (output / (name + ".csv")).open(newline="", encoding="utf-8") as stream:
+            assert next(csv.reader(stream)) == list(module.COLUMNS)
+
+
+def test_cli_all_runs_every_mode_and_passes_explicit_paths(tmp_path, monkeypatch):
+    calls = []
+
+    @contextmanager
+    def opened(index):
+        assert index == 2
+        yield object()
+
+    monkeypatch.setattr(cli, "open_card", opened)
+    modules = (contacts, multimedia, sms, inventory, files)
+    def extractor(module):
+        def extract(card):
+            calls.append(module)
+            return [], []
+        return extract
+
+    for module in modules[:-1]:
+        monkeypatch.setattr(module, "extract", extractor(module))
+
+    def extract_files(card, paths=()):
+        calls.append((files, paths))
+        return [], []
+
+    monkeypatch.setattr(files, "extract", extract_files)
+    assert cli.main(["--all", "--contacts", "--reader", "2", "--output", str(tmp_path),
+                     "--file-path", "MF/6f99"]) == 0
+    assert calls == list(modules[:-1]) + [(files, ["MF/6f99"])]
+    for name, module in zip(("contacts", "multimedia", "sms", "inventory", "files"), modules):
+        with (tmp_path / (name + ".csv")).open(newline="", encoding="utf-8") as stream:
+            assert next(csv.reader(stream)) == list(module.COLUMNS)
+
+
+def test_cli_all_preserves_existing_output_and_returns_failure(tmp_path, monkeypatch):
+    existing = tmp_path / "inventory.csv"
+    existing.write_text("keep", encoding="utf-8")
+
+    @contextmanager
+    def opened(index):
+        pytest.fail("reader must not be opened when a selected output exists")
+        yield
+
+    monkeypatch.setattr(cli, "open_card", opened)
+    assert cli.main(["--all", "--output", str(tmp_path)]) == 1
+    assert existing.read_text(encoding="utf-8") == "keep"
+
+
+def test_cli_default_continues_after_failure_and_overwrites_only_when_requested(tmp_path, monkeypatch):
     @contextmanager
     def opened(index):
         yield object()
+
+    monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(cli, "open_card", opened)
-    for module in (contacts, multimedia, sms):
+    for module in (multimedia, sms, inventory, files):
         monkeypatch.setattr(module, "extract", lambda card: ([], []))
-    assert cli.main(["--output", str(tmp_path)]) == 0
-    for name, module in (("contacts", contacts), ("multimedia", multimedia), ("sms", sms)):
-        with (tmp_path / (name + ".csv")).open(newline="", encoding="utf-8") as stream:
-            assert next(csv.reader(stream)) == list(module.COLUMNS)
+    monkeypatch.setattr(contacts, "extract", lambda card: ([], ["unavailable"]))
+    assert cli.main([]) == 1
+    output = tmp_path / "sim-export"
+    assert (output / "files.csv").exists()
+    (output / "files.csv").write_text("keep", encoding="utf-8")
+    assert cli.main([]) == 1
+    assert (output / "files.csv").read_text(encoding="utf-8") == "keep"
+    assert cli.main(["--overwrite"]) == 1
+    assert (output / "files.csv").read_text(encoding="utf-8").startswith("source_file,")
 
 
 def test_cli_does_not_log_extraction_error_details(tmp_path, monkeypatch, caplog):

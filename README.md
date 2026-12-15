@@ -32,25 +32,33 @@ The card adapter uses `pySim.app.init_card` and `pySim.transport.pcsc.PcscSimLin
 
 ## Usage
 
-Select a reader by its PC/SC index (default `0`) and an output directory (default `.`):
+Run all extraction modes using reader `0` and the `./sim-export` directory:
 
 ```sh
-python -m simpylify --reader 0 --output ./sim-export
+simpylify
 ```
 
-The installed `simpylify` command is equivalent:
+This writes `contacts.csv`, `multimedia.csv`, `sms.csv`, `inventory.csv`, and
+`files.csv`. The directory is created if needed; each selected CSV gets a header
+even if it has no data rows. Existing selected files are never replaced unless
+`--overwrite` is given. These exports may contain sensitive personal data.
+
+Select a different reader or output directory, or filter to specific modes:
 
 ```sh
-simpylify --reader 0 --output ./sim-export --contacts --sms --verbose --overwrite
+simpylify --reader 0 --output ./card-export --contacts --sms
 ```
 
-With no category flags, SIMpylify extracts **all three** categories: contacts, multimedia, and SMS. Supplying one or more of `--contacts`, `--multimedia`, or `--sms` filters the run to only those categories. The output directory is created if needed. The tool writes `contacts.csv`, `multimedia.csv`, and/or `sms.csv` as selected, with a header row even if a CSV has no data rows. Existing selected CSV files are not replaced unless `--overwrite` is given.
+Supplying `--contacts`, `--multimedia`, `--sms`, `--inventory`, or `--files`
+selects only the specified modes. `--all` selects all five even when combined
+with category flags; use `--all --file-path PATH` to include an additional
+explicit path. `python -m simpylify` is equivalent to the installed command.
 
 `--verbose` enables diagnostic logging. pySim logging is suppressed to avoid logging card data, including raw APDU responses. A normal run prints a record/error count and output path for each selected category.
 
 ### Known-path inventory and generic decoding
 
-These additional modes are opt-in and are not included in a default run:
+These modes can also be selected individually:
 
 ```sh
 simpylify --inventory --output ./card-inventory

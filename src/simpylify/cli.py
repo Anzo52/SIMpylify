@@ -10,16 +10,19 @@ from .extractors import contacts, multimedia, sms, inventory, files
 
 
 def parser():
-    """Build CLI options; inventory/generic export are explicitly opt-in."""
+    """Build CLI options for full or explicitly filtered extraction."""
     result = argparse.ArgumentParser(description="Export accessible SIM records to CSV")
     result.add_argument("--reader", type=int, default=0, help="PC/SC reader index (default: 0)")
-    result.add_argument("--output", type=Path, default=Path("."), help="output directory")
+    result.add_argument("--output", type=Path, default=Path("./sim-export"),
+                        help="output directory (default: ./sim-export)")
     for name in ("contacts", "multimedia", "sms"):
         result.add_argument("--" + name, action="store_true", help=f"extract {name}")
     result.add_argument("--inventory", action="store_true",
                         help="check known card paths and read access without exporting payloads")
     result.add_argument("--files", action="store_true",
                         help="extract and decode accessible known files (sensitive data)")
+    result.add_argument("--all", action="store_true",
+                        help="run contacts, multimedia, SMS, inventory and generic file extraction")
     result.add_argument("--file-path", action="append", default=[], metavar="PATH",
                         help="also export an explicit MF/ or application path; repeatable (implies --files)")
     result.add_argument("--overwrite", action="store_true", help="replace existing CSV files")
@@ -30,7 +33,7 @@ def parser():
 def main(argv=None):
     """Extract selected categories and return 0 on success, 1 on any failure.
 
-    No flags retain the legacy three-category default. Output conflicts are
+    No category flags select all modes. Output conflicts are
     checked before opening the reader; individual category failures do not stop
     later categories. Logs contain counts/types rather than extracted payloads.
     Argparse handles invalid arguments by raising SystemExit with status 2.
@@ -44,7 +47,7 @@ def main(argv=None):
                "inventory": inventory, "files": files}
     filtered = any(getattr(args, name) for name in modules)
     selected = {name: module for name, module in modules.items()
-                if getattr(args, name) or not filtered and name in ("contacts", "multimedia", "sms")}
+                if args.all or getattr(args, name) or not filtered}
     try:
         args.output.mkdir(parents=True, exist_ok=True)
         if not args.overwrite:

@@ -113,7 +113,7 @@ def test_decode_failure_preserves_raw_without_sensitive_exception_text(monkeypat
     assert "private card payload" not in str(errors)
 
 
-def test_cli_opt_in_modes_preserve_default(tmp_path, monkeypatch):
+def test_cli_selected_generic_modes(tmp_path, monkeypatch):
     @contextmanager
     def opened(index):
         yield PySimCard(Channel())
