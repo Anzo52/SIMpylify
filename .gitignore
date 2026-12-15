@@ -221,3 +221,6 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+sim-export/contacts.csv
+sim-export/multimedia.csv
+sim-export/sms.csv
