@@ -44,6 +44,9 @@ def test_new_database_is_initialized_owner_only(path):
             assert db.schema_version() == schema.MIGRATIONS[-1][0]
             assert db.connection.execute("PRAGMA application_id").fetchone()[0] == schema.APPLICATION_ID
             assert db.connection.execute("PRAGMA foreign_keys").fetchone()[0] == 1
+            assert db.connection.execute("PRAGMA recursive_triggers").fetchone()[0] == 1
+            assert db.connection.execute("PRAGMA trusted_schema").fetchone()[0] == 0
+            assert db.connection.execute("PRAGMA temp_store").fetchone()[0] == 2
             assert db.connection.execute("PRAGMA journal_mode").fetchone()[0] == "delete"
             migrations = db.connection.execute("SELECT version, description FROM schema_migrations").fetchall()
             assert migrations == [(1, "initial schema")]
