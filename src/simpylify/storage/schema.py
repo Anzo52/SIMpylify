@@ -172,4 +172,5 @@ BEGIN SELECT RAISE(ABORT, 'result is not pending'); END""",
 # changing CATEGORIES, freeze version 1 as literal SQL and add a migration.
 MIGRATIONS = (
     (1, "initial schema", _version_1()),
+    (2, "protect migration history", _immutable("schema_migrations", "migration history is immutable")),
 )

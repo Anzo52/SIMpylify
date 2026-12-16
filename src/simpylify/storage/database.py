@@ -143,6 +143,16 @@ def _identity_version(db):
     return version, False
 
 
+def _validate_migrations(db, version):
+    expected = [number for number, _, _ in schema.MIGRATIONS if number <= version]
+    if not expected or expected[-1] != version:
+        raise StorageError("Database migration history does not match schema version")
+    recorded = [number for (number,) in db.execute(
+        "SELECT version FROM schema_migrations ORDER BY version")]
+    if recorded != expected:
+        raise StorageError("Database migration history does not match schema version")
+
+
 def _create_parents(path):
     missing = []
     while not path.exists():
@@ -270,12 +280,15 @@ class Database:
                 if self.readonly:
                     raise StorageError("Database is empty; it has not been initialized")
                 db.execute("PRAGMA application_id = 0x53494D50")
+            else:
+                _validate_migrations(db, version)
             if version < latest:
                 if self.readonly:
                     raise StorageError("Database schema requires migration by a write command")
                 self._migrate(db, version)
             if _schema_objects(db) != _expected_schema():
                 raise StorageError("Database schema does not match the expected SIMpylify schema")
+            _validate_migrations(db, latest)
         if not self.readonly:
             # Persistent settings change the file, so apply them only once validated.
             try:

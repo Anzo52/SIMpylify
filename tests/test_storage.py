@@ -49,7 +49,7 @@ def test_new_database_is_initialized_owner_only(path):
             assert db.connection.execute("PRAGMA temp_store").fetchone()[0] == 2
             assert db.connection.execute("PRAGMA journal_mode").fetchone()[0] == "delete"
             migrations = db.connection.execute("SELECT version, description FROM schema_migrations").fetchall()
-            assert migrations == [(1, "initial schema")]
+            assert migrations == [(version, description) for version, description, _ in schema.MIGRATIONS]
             # The rollback journal exists only during a write and must not be more permissive.
             db.connection.execute("BEGIN IMMEDIATE")
             db.connection.execute("INSERT INTO cards (identity_kind, identity, first_seen_at) "
@@ -555,7 +555,7 @@ def test_newer_or_tampered_schema_is_rejected(path):
     connection.close()
     assert "newer" in unchanged(path)
     connection = sqlite3.connect(path)
-    connection.execute("PRAGMA user_version = 1")
+    connection.execute(f"PRAGMA user_version = {schema.MIGRATIONS[-1][0]}")
     connection.execute("DROP TRIGGER contacts_update")
     connection.close()
     assert "does not match" in unchanged(path)
@@ -581,21 +581,77 @@ def test_symlink_and_non_regular_paths_are_rejected(path, tmp_path):
 
 def test_migrations_apply_in_order_and_readonly_requires_migration(path, monkeypatch):
     open_database(path).close()
-    extra = (2, "synthetic test migration", ["CREATE INDEX synthetic_index ON cards (first_seen_at)"])
+    next_version = schema.MIGRATIONS[-1][0] + 1
+    extra = (next_version, "synthetic test migration", ["CREATE INDEX synthetic_index ON cards (first_seen_at)"])
     monkeypatch.setattr(schema, "MIGRATIONS", schema.MIGRATIONS + (extra,))
     with pytest.raises(StorageError, match="requires migration"):
         open_database(path, readonly=True)
     with open_database(path) as db:
-        assert db.schema_version() == 2
-        assert [v for (v,) in db.connection.execute("SELECT version FROM schema_migrations ORDER BY version")] == [1, 2]
+        assert db.schema_version() == next_version
+        assert [v for (v,) in db.connection.execute("SELECT version FROM schema_migrations ORDER BY version")] == [
+            version for version, _, _ in schema.MIGRATIONS]
     with open_database(path, readonly=True) as db:
-        assert db.schema_version() == 2
+        assert db.schema_version() == next_version
+
+
+@pytest.mark.parametrize("statement", [
+    "UPDATE schema_migrations SET description = 'changed' WHERE version = 1",
+    "DELETE FROM schema_migrations WHERE version = 1",
+    "INSERT OR REPLACE INTO schema_migrations VALUES (1, 'now', 'test', 'changed')",
+])
+def test_migration_history_is_immutable(path, statement):
+    with open_database(path) as db:
+        with pytest.raises(sqlite3.IntegrityError, match="migration history is immutable"):
+            db.connection.execute(statement)
+
+
+@pytest.mark.parametrize("readonly", [False, True])
+@pytest.mark.parametrize("change", [
+    "DELETE FROM schema_migrations WHERE version = 1",
+    "UPDATE schema_migrations SET version = 3 WHERE version = 1",
+    "INSERT INTO schema_migrations VALUES (3, 'now', 'test', 'extra')",
+    "PRAGMA user_version = 1",
+    "PRAGMA user_version = 0",
+])
+def test_inconsistent_migration_history_is_rejected(path, readonly, change):
+    open_database(path).close()
+    connection = sqlite3.connect(path)
+    for action in ("update", "delete"):
+        connection.execute(f"DROP TRIGGER schema_migrations_{action}")
+    connection.execute(change)
+    for statement in schema.MIGRATIONS[1][2]:
+        connection.execute(statement)
+    connection.commit()
+    connection.close()
+    assert "migration history" in unchanged(path, readonly=readonly)
+
+
+@pytest.mark.parametrize("tamper", [False, True])
+def test_version_one_history_is_checked_before_upgrade(path, monkeypatch, tamper):
+    migrations = schema.MIGRATIONS
+    monkeypatch.setattr(schema, "MIGRATIONS", migrations[:1])
+    open_database(path).close()
+    if tamper:
+        connection = sqlite3.connect(path)
+        connection.execute("DELETE FROM schema_migrations")
+        connection.commit()
+        connection.close()
+    monkeypatch.setattr(schema, "MIGRATIONS", migrations)
+    if tamper:
+        for readonly in (False, True):
+            assert "migration history" in unchanged(path, readonly=readonly)
+    else:
+        with open_database(path) as db:
+            assert db.schema_version() == migrations[-1][0]
+            assert [v for (v,) in db.connection.execute(
+                "SELECT version FROM schema_migrations ORDER BY version")] == [1, 2]
 
 
 def test_failed_migration_leaves_database_unchanged(path, monkeypatch):
     open_database(path).close()
     original = path.read_bytes()
-    broken = (2, "broken", ["CREATE INDEX ok_index ON cards (first_seen_at)", "CREATE TABLE cards (x)"])
+    broken = (schema.MIGRATIONS[-1][0] + 1, "broken",
+              ["CREATE INDEX ok_index ON cards (first_seen_at)", "CREATE TABLE cards (x)"])
     monkeypatch.setattr(schema, "MIGRATIONS", schema.MIGRATIONS + (broken,))
     with pytest.raises(StorageError):
         open_database(path)

@@ -36,6 +36,8 @@ records each applied migration. On open:
 - A newer schema version is rejected unchanged.
 - An older version is migrated in one transaction; a failed migration rolls
   back completely. Read-only opens report that migration is required.
+- Migration records are append-only, and their versions must match the applied
+  schema version before and after migration.
 - The complete schema (tables, indexes, triggers, exact SQL) must match the
   schema produced by the migrations, so tampered tables cannot silently
   coerce or drop data.
@@ -45,7 +47,7 @@ Released migrations are never edited; changes add a new version. Version 1's
 record tables are generated from `schema.CATEGORIES`; before changing a
 category's columns, freeze version 1's SQL and add a migration.
 
-## Schema (version 1)
+## Schema (version 2)
 
 | Table | Purpose |
 |-------|---------|

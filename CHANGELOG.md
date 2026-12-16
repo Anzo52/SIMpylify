@@ -12,6 +12,7 @@ All notable changes to this project are documented here. Versions follow
 - Roadmap, status, architecture, and agent guidance documentation.
 
 ### Changed
+- SQLite migration history is append-only and validated against the schema version.
 - SQLite JSON storage rejects non-finite numbers.
 - Writers reject databases that require hot-journal recovery before identity
   can be checked, without modifying the database or journal.
