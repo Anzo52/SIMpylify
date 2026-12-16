@@ -1,0 +1,35 @@
+name: Feature request
+description: Suggest an improvement or new capability
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Describe the requested behavior without including real card data or
+        personal identifiers.
+  - type: textarea
+    id: problem
+    attributes:
+      label: Use case
+      description: What limitation or workflow should this address?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed behavior
+      description: Describe the desired CLI, API, or output behavior.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+  - type: checkboxes
+    id: compatibility
+    attributes:
+      label: Compatibility and privacy
+      options:
+        - label: I considered read-only operation, existing CSV schemas, and sensitive-data handling.
+          required: true

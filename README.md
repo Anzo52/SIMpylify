@@ -228,3 +228,9 @@ suite from the repository root:
 ```sh
 .venv/bin/python -m pytest
 ```
+
+## Contributing
+
+See [CONTRIBUTING.md](docs/CONTRIBUTING.md) for development setup and testing,
+[ISSUE_POLICY.md](docs/ISSUE_POLICY.md) for issue handling, and
+[PR_POLICY.md](docs/PR_POLICY.md) for pull request requirements.
