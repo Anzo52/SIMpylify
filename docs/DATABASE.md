@@ -69,7 +69,7 @@ payload: identical records are legitimate.
   BLOB means the extractor reported no bytes (check the status and error
   columns); `NULL` means no value was provided.
 - JSON text: `decoded_data`, `decoded_metadata`, `sessions.config`; validated
-  before insertion.
+  before insertion. Non-finite numbers (`NaN` and infinities) are rejected.
 
 Text is stored exactly. Spreadsheet formula mitigation is a CSV export concern
 and is never applied to database values.

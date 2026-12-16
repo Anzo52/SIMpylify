@@ -225,6 +225,7 @@ extraction to SQLite is tracked in #7. Newly created database parent directories
 are verified owner-only. See [DATABASE.md](docs/DATABASE.md) for the schema,
 transaction rules, and security limits (databases are not encrypted).
 Writable opens reject database files with group or other permissions.
+JSON storage rejects non-finite numbers.
 
 ## Extracted files and CSV columns
 

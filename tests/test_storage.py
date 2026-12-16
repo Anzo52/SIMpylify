@@ -170,6 +170,15 @@ def test_session_configuration_is_preserved(path, config, expected):
             expected, sort_keys=True, ensure_ascii=False)
 
 
+@pytest.mark.parametrize("value", [float("nan"), float("inf"), float("-inf")])
+def test_non_finite_session_configuration_is_rejected(path, value):
+    with open_database(path) as db:
+        with pytest.raises(StorageError, match="not JSON serializable"):
+            db.begin_session(ICCID, "iccid", ["contacts"], config={"nested": [value]})
+        assert db.cards() == []
+        assert db.sessions() == []
+
+
 def test_session_statuses_and_empty_category(path):
     with open_database(path) as db:
         session = db.begin_session(ICCID, "iccid", ["contacts", "sms", "multimedia"],
@@ -415,6 +424,32 @@ def test_invalid_json_is_rejected(path):
         session = db.begin_session(ICCID, "iccid", ["files"])
         with pytest.raises(StorageError):
             db.store_category(session, "files", [dict(source_file="x", decoded_data="{not json")])
+
+
+@pytest.mark.parametrize("category, column", [
+    ("files", "decoded_data"), ("multimedia", "decoded_metadata"),
+])
+@pytest.mark.parametrize("constant", ["NaN", "Infinity", "-Infinity"])
+def test_non_finite_json_column_is_rejected(path, category, column, constant):
+    with open_database(path) as db:
+        session = db.begin_session(ICCID, "iccid", [category])
+        rows = [dict(source_file="x", **{column: '{"value": 1}'}),
+                dict(source_file="x", **{column: '{"value": [' + constant + ']} '})]
+        with pytest.raises(StorageError):
+            db.store_category(session, category, rows)
+        assert db.rows(session.results[category]) == []
+        assert db.category_results(session.id)[0]["status"] == "failed"
+
+
+@pytest.mark.parametrize("category, column", [
+    ("files", "decoded_data"), ("multimedia", "decoded_metadata"),
+])
+def test_json_string_containing_non_finite_names_is_preserved(path, category, column):
+    value = '{"value": ["NaN", "Infinity", "-Infinity", 1.5]}'
+    with open_database(path) as db:
+        session = db.begin_session(ICCID, "iccid", [category])
+        db.store_category(session, category, [dict(source_file="x", **{column: value})])
+        assert db.rows(session.results[category])[0][column] == value
 
 
 def test_pending_session_does_not_block_new_sessions(path):

@@ -93,6 +93,10 @@ def _schema_objects(connection):
         ")) ORDER BY type, name").fetchall())
 
 
+def _reject_json_constant(value):
+    raise ValueError("Non-finite JSON number")
+
+
 def _value(kind, value):
     """Convert one extractor value to its column type, mirroring CSV text output."""
     if value is None:
@@ -110,7 +114,7 @@ def _value(kind, value):
     if kind == schema.JSON:
         if not isinstance(value, str):
             raise TypeError("JSON column requires JSON text")
-        json.loads(value)
+        json.loads(value, parse_constant=_reject_json_constant)
         return value
     return value if isinstance(value, str) else str(value)
 
@@ -291,7 +295,8 @@ class Database:
         if not categories or any(category not in schema.CATEGORIES for category in categories):
             raise StorageError("Unknown or empty category selection")
         try:
-            encoded = json.dumps({} if config is None else config, sort_keys=True, ensure_ascii=False)
+            encoded = json.dumps({} if config is None else config, sort_keys=True,
+                                 ensure_ascii=False, allow_nan=False)
         except (TypeError, ValueError):
             raise StorageError("Session configuration is not JSON serializable") from None
         now = _now()
