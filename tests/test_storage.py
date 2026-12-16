@@ -142,6 +142,49 @@ def test_partial_results_keep_rows_and_errors(path):
         assert db.errors(result) == ["record 1: bad"]
 
 
+@pytest.mark.parametrize("category", schema.CATEGORIES)
+def test_result_finalization_validates_counts_and_status(path, category):
+    with open_database(path) as db:
+        session = db.begin_session(ICCID, "iccid", [category])
+        result = session.results[category]
+        table = schema.CATEGORIES[category][0]
+        conn = db.connection
+        conn.execute(f"INSERT INTO {table} (result_id, position) VALUES (?, 0)", (result,))
+        conn.execute("INSERT INTO extraction_errors (result_id, position, message) VALUES (?, 0, 'error')",
+                     (result,))
+        for status, records, errors in (("complete", 0, 0), ("complete", 1, 1),
+                                        ("partial", 1, 0), ("partial", 2, 1),
+                                        ("partial", 1, None), ("failed", 1, 1)):
+            with pytest.raises(sqlite3.IntegrityError, match="invalid result transition"):
+                conn.execute("UPDATE category_results SET status = ?, completed_at = 'now', "
+                             "record_count = ?, error_count = ? WHERE id = ?",
+                             (status, records, errors, result))
+        with pytest.raises(sqlite3.IntegrityError, match="invalid result transition"):
+            conn.execute("UPDATE category_results SET category = 'sms' WHERE id = ?", (result,))
+        conn.execute("UPDATE category_results SET status = 'partial', completed_at = 'now', "
+                     "record_count = 1, error_count = 1 WHERE id = ?", (result,))
+        assert db.finish_session(session) == "partial"
+
+
+def test_session_finalization_validates_category_outcomes(path):
+    with open_database(path) as db:
+        session = db.begin_session(ICCID, "iccid", ["contacts", "sms"])
+        conn = db.connection
+        for status in ("complete", "partial", "failed"):
+            with pytest.raises(sqlite3.IntegrityError, match="invalid session transition"):
+                conn.execute("UPDATE sessions SET status = ?, completed_at = 'now' WHERE id = ?",
+                             (status, session.id))
+        with pytest.raises(sqlite3.IntegrityError, match="invalid session transition"):
+            conn.execute("UPDATE sessions SET config = '[]' WHERE id = ?", (session.id,))
+        db.store_category(session, "contacts", [])
+        db.fail_category(session, "sms", "not completed")
+        for status in ("complete", "failed"):
+            with pytest.raises(sqlite3.IntegrityError, match="invalid session transition"):
+                conn.execute("UPDATE sessions SET status = ?, completed_at = 'now' WHERE id = ?",
+                             (status, session.id))
+        assert db.finish_session(session) == "partial"
+
+
 @pytest.mark.parametrize("bad_row", [
     {"unexpected": "field"},
     dict(source_file="x", record_number="1"),

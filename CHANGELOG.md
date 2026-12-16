@@ -15,6 +15,7 @@ All notable changes to this project are documented here. Versions follow
 - Contact and SMS storage requires non-null source files and record numbers.
 - `.gitignore` now excludes databases, journals, `sim-export/`, partial CSVs
   and provenance files.
+- SQLite triggers validate result counts and session outcomes on finalization.
 
 ## [0.1.0] - unreleased
 

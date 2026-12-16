@@ -73,6 +73,10 @@ BEGIN SELECT RAISE(ABORT, '{message}'); END""" for action in actions]
 
 
 def _version_1():
+    record_counts = " ".join(
+        f"WHEN '{category}' THEN (SELECT count(*) FROM {table} WHERE result_id = OLD.id)"
+        for category, (table, _, _) in CATEGORIES.items()
+    )
     statements = [
         """CREATE TABLE schema_migrations (
     version INTEGER PRIMARY KEY,
@@ -121,6 +125,31 @@ BEGIN SELECT RAISE(ABORT, 'finished sessions are immutable'); END""",
         """CREATE TRIGGER category_results_final BEFORE UPDATE ON category_results
 WHEN OLD.status != 'pending'
 BEGIN SELECT RAISE(ABORT, 'finished results are immutable'); END""",
+        """CREATE TRIGGER sessions_transition BEFORE UPDATE ON sessions
+WHEN OLD.status = 'pending' AND (
+    NEW.id IS NOT OLD.id OR NEW.uuid IS NOT OLD.uuid OR NEW.card_id IS NOT OLD.card_id OR
+    NEW.started_at IS NOT OLD.started_at OR NEW.simpylify_version IS NOT OLD.simpylify_version OR
+    NEW.pysim_revision IS NOT OLD.pysim_revision OR NEW.config IS NOT OLD.config OR
+    NOT EXISTS (SELECT 1 FROM category_results WHERE session_id = OLD.id) OR
+    EXISTS (SELECT 1 FROM category_results WHERE session_id = OLD.id AND status = 'pending') OR
+    NEW.status IS NOT CASE
+        WHEN NOT EXISTS (SELECT 1 FROM category_results WHERE session_id = OLD.id AND status != 'complete')
+            THEN 'complete'
+        WHEN NOT EXISTS (SELECT 1 FROM category_results WHERE session_id = OLD.id AND status != 'failed')
+            THEN 'failed'
+        ELSE 'partial'
+    END)
+BEGIN SELECT RAISE(ABORT, 'invalid session transition'); END""",
+        f"""CREATE TRIGGER category_results_transition BEFORE UPDATE ON category_results
+WHEN OLD.status = 'pending' AND (
+    NEW.id IS NOT OLD.id OR NEW.session_id IS NOT OLD.session_id OR NEW.category IS NOT OLD.category OR
+    NEW.status = 'pending' OR
+    NEW.record_count IS NOT (CASE OLD.category {record_counts} END) OR
+    NEW.error_count IS NOT (SELECT count(*) FROM extraction_errors WHERE result_id = OLD.id) OR
+    (NEW.status = 'complete' AND NEW.error_count != 0) OR
+    (NEW.status = 'partial' AND NEW.error_count = 0) OR
+    (NEW.status = 'failed' AND NEW.record_count != 0))
+BEGIN SELECT RAISE(ABORT, 'invalid result transition'); END""",
         """CREATE TABLE extraction_errors (
     id INTEGER PRIMARY KEY,
     result_id INTEGER NOT NULL REFERENCES category_results(id),
