@@ -531,6 +531,43 @@ def test_schema_check_includes_sqlite_like_names(path):
     assert "does not match" in unchanged(path)
 
 
+@pytest.mark.parametrize("name", ["sqlite_stat1evil", "sqlite_stat1"])
+@pytest.mark.parametrize("readonly", [False, True])
+def test_schema_check_includes_stat_like_triggers(path, name, readonly):
+    open_database(path).close()
+    connection = sqlite3.connect(path)
+    connection.execute("CREATE TRIGGER unexpected AFTER INSERT ON contacts "
+                       "BEGIN DELETE FROM contacts WHERE id = NEW.id; END")
+    connection.execute("PRAGMA writable_schema = ON")
+    connection.execute("UPDATE sqlite_schema SET name = ?, sql = replace(sql, 'unexpected', ?) "
+                       "WHERE name = 'unexpected'", (name, name))
+    connection.commit()
+    connection.close()
+    assert "does not match" in unchanged(path, readonly=readonly)
+
+
+def test_schema_check_includes_forged_statistics_table(path):
+    open_database(path).close()
+    connection = sqlite3.connect(path)
+    connection.execute("CREATE TABLE unexpected (data TEXT)")
+    connection.execute("PRAGMA writable_schema = ON")
+    connection.execute("UPDATE sqlite_schema SET name = 'sqlite_stat1', tbl_name = 'sqlite_stat1', "
+                       "sql = replace(sql, 'unexpected', 'sqlite_stat1') WHERE name = 'unexpected'")
+    connection.commit()
+    connection.close()
+    assert "does not match" in unchanged(path)
+
+
+@pytest.mark.parametrize("readonly", [False, True])
+def test_schema_check_allows_analyze_statistics(path, readonly):
+    open_database(path).close()
+    connection = sqlite3.connect(path)
+    connection.execute("ANALYZE")
+    connection.close()
+    with open_database(path, readonly=readonly):
+        pass
+
+
 def test_foreign_wal_database_keeps_journal_mode(tmp_path):
     path = tmp_path / "wal.db"
     connection = sqlite3.connect(path)
