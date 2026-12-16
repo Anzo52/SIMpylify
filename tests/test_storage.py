@@ -171,6 +171,15 @@ def test_session_configuration_is_preserved(path, config, expected):
             expected, sort_keys=True, ensure_ascii=False)
 
 
+@pytest.mark.parametrize("value", [float("nan"), float("inf"), float("-inf")])
+def test_non_finite_session_configuration_is_rejected(path, value):
+    with open_database(path) as db:
+        with pytest.raises(StorageError, match="not JSON serializable"):
+            db.begin_session(ICCID, "iccid", ["contacts"], config={"nested": [value]})
+        assert db.cards() == []
+        assert db.sessions() == []
+
+
 def test_session_statuses_and_empty_category(path):
     with open_database(path) as db:
         session = db.begin_session(ICCID, "iccid", ["contacts", "sms", "multimedia"],
@@ -472,6 +481,32 @@ def test_invalid_json_is_rejected(path):
             db.store_category(session, "files", [dict(source_file="x", decoded_data="{not json")])
 
 
+@pytest.mark.parametrize("category, column", [
+    ("files", "decoded_data"), ("multimedia", "decoded_metadata"),
+])
+@pytest.mark.parametrize("constant", ["NaN", "Infinity", "-Infinity"])
+def test_non_finite_json_column_is_rejected(path, category, column, constant):
+    with open_database(path) as db:
+        session = db.begin_session(ICCID, "iccid", [category])
+        rows = [dict(source_file="x", **{column: '{"value": 1}'}),
+                dict(source_file="x", **{column: '{"value": [' + constant + ']} '})]
+        with pytest.raises(StorageError):
+            db.store_category(session, category, rows)
+        assert db.rows(session.results[category]) == []
+        assert db.category_results(session.id)[0]["status"] == "failed"
+
+
+@pytest.mark.parametrize("category, column", [
+    ("files", "decoded_data"), ("multimedia", "decoded_metadata"),
+])
+def test_json_string_containing_non_finite_names_is_preserved(path, category, column):
+    value = '{"value": ["NaN", "Infinity", "-Infinity", 1.5]}'
+    with open_database(path) as db:
+        session = db.begin_session(ICCID, "iccid", [category])
+        db.store_category(session, category, [dict(source_file="x", **{column: value})])
+        assert db.rows(session.results[category])[0][column] == value
+
+
 def test_pending_session_does_not_block_new_sessions(path):
     script = ("import os\nfrom simpylify.storage import open_database\n"
               f"db = open_database({str(path)!r})\n"
@@ -755,6 +790,33 @@ def test_foreign_wal_database_keeps_journal_mode(tmp_path):
     connection = sqlite3.connect(path)
     assert connection.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
     connection.close()
+
+
+@pytest.mark.parametrize("foreign", [True, False])
+def test_hot_journal_is_rejected_without_recovery(tmp_path, foreign):
+    path = tmp_path / "hot.db"
+    if foreign:
+        connection = sqlite3.connect(path)
+        connection.execute("CREATE TABLE other (x)")
+        connection.close()
+        path.chmod(0o600)
+    else:
+        open_database(path).close()
+    script = ("import os, sqlite3\n"
+              f"c = sqlite3.connect({str(path)!r}, isolation_level=None)\n"
+              "c.execute('PRAGMA cache_size = 10')\n"
+              "c.execute('BEGIN IMMEDIATE')\n"
+              "c.execute('CREATE TABLE scratch (x)')\n"
+              "c.executemany('INSERT INTO scratch VALUES (?)', [('x' * 4000,)] * 200)\n"
+              "os._exit(0)\n")
+    subprocess.run([sys.executable, "-c", script], check=True)
+    journal = Path(str(path) + "-journal")
+    original, journal_original = path.read_bytes(), journal.read_bytes()
+    assert journal_original[:8] == bytes.fromhex("d9d505f920a163d7")
+    with pytest.raises(StorageError):
+        open_database(path)
+    assert path.read_bytes() == original
+    assert journal.read_bytes() == journal_original
 
 
 def test_path_replaced_while_sqlite_opens_is_rejected(path, tmp_path, monkeypatch):

@@ -94,6 +94,10 @@ def _schema_objects(connection):
         ")) ORDER BY type, name").fetchall())
 
 
+def _reject_json_constant(value):
+    raise ValueError("Non-finite JSON number")
+
+
 def _value(kind, value):
     """Convert one extractor value to its column type, mirroring CSV text output."""
     if value is None:
@@ -111,7 +115,7 @@ def _value(kind, value):
     if kind == schema.JSON:
         if not isinstance(value, str):
             raise TypeError("JSON column requires JSON text")
-        json.loads(value)
+        json.loads(value, parse_constant=_reject_json_constant)
         return value
     return value if isinstance(value, str) else str(value)
 
@@ -126,6 +130,18 @@ def _check_file(path, fd, *, readonly=False):
     current = os.stat(path, follow_symlinks=False)
     if (current.st_dev, current.st_ino) != (info.st_dev, info.st_ino):
         raise StorageError("Database path changed while opening")
+
+
+def _identity_version(db):
+    application_id = db.execute("PRAGMA application_id").fetchone()[0]
+    version = db.execute("PRAGMA user_version").fetchone()[0]
+    if application_id == 0 and version == 0 and not _schema_objects(db):
+        return version, True
+    if application_id != schema.APPLICATION_ID:
+        raise StorageError("File is not a SIMpylify database")
+    if version > schema.MIGRATIONS[-1][0]:
+        raise StorageError("Database schema is newer than this SIMpylify version")
+    return version, False
 
 
 def _create_parents(path):
@@ -162,8 +178,18 @@ def open_database(path, *, readonly=False, timeout=DEFAULT_TIMEOUT):
     connection = None
     try:
         _check_file(path, fd, readonly=readonly)
+        readonly_target = f"file:{quote(str(path.resolve()))}?mode=ro"
+        if not readonly:
+            preflight = sqlite3.connect(readonly_target, timeout=timeout, isolation_level=None, uri=True)
+            try:
+                _check_file(path, fd)
+                preflight.execute("BEGIN")
+                _identity_version(preflight)
+                _check_file(path, fd)
+            finally:
+                preflight.close()
         if readonly:
-            target, uri = f"file:{quote(str(path.resolve()))}?mode=ro", True
+            target, uri = readonly_target, True
         else:
             target, uri = str(path), False
         connection = sqlite3.connect(target, timeout=timeout, isolation_level=None, uri=uri)
@@ -242,17 +268,12 @@ class Database:
         except sqlite3.Error as exc:
             raise StorageError(_describe(exc)) from None
         with self.transaction(immediate=not self.readonly) as db:
-            application_id = db.execute("PRAGMA application_id").fetchone()[0]
-            version = db.execute("PRAGMA user_version").fetchone()[0]
+            version, empty = _identity_version(db)
             latest = schema.MIGRATIONS[-1][0]
-            if application_id == 0 and version == 0 and not _schema_objects(db):
+            if empty:
                 if self.readonly:
                     raise StorageError("Database is empty; it has not been initialized")
                 db.execute("PRAGMA application_id = 0x53494D50")
-            elif application_id != schema.APPLICATION_ID:
-                raise StorageError("File is not a SIMpylify database")
-            elif version > latest:
-                raise StorageError("Database schema is newer than this SIMpylify version")
             if version < latest:
                 if self.readonly:
                     raise StorageError("Database schema requires migration by a write command")
@@ -295,7 +316,8 @@ class Database:
         if not categories or any(category not in schema.CATEGORIES for category in categories):
             raise StorageError("Unknown or empty category selection")
         try:
-            encoded = json.dumps({} if config is None else config, sort_keys=True, ensure_ascii=False)
+            encoded = json.dumps({} if config is None else config, sort_keys=True,
+                                 ensure_ascii=False, allow_nan=False)
         except (TypeError, ValueError):
             raise StorageError("Session configuration is not JSON serializable") from None
         now = _now()

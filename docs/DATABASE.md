@@ -30,6 +30,9 @@ records each applied migration. On open:
 - A database with a different application ID, including any non-empty SQLite
   file created by another program, is rejected unchanged. Persistent settings
   such as the journal mode are applied only after validation.
+- Before a writer opens the database, its identity is checked read-only.
+  If SQLite requires hot-journal recovery to inspect it, the open fails without
+  modifying the database or journal, including for SIMpylify databases.
 - A newer schema version is rejected unchanged.
 - An older version is migrated in one transaction; a failed migration rolls
   back completely. Read-only opens report that migration is required.
@@ -69,7 +72,7 @@ payload: identical records are legitimate.
   BLOB means the extractor reported no bytes (check the status and error
   columns); `NULL` means no value was provided.
 - JSON text: `decoded_data`, `decoded_metadata`, `sessions.config`; validated
-  before insertion.
+  before insertion. Non-finite numbers (`NaN` and infinities) are rejected.
 
 Text is stored exactly. Spreadsheet formula mitigation is a CSV export concern
 and is never applied to database values.
