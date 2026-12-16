@@ -1,0 +1,397 @@
+"""Hardware-free tests for the SQLite storage layer."""
+
+import json
+import os
+from pathlib import Path
+import sqlite3
+import subprocess
+import sys
+
+import pytest
+
+from simpylify.extractors import contacts, files, inventory, multimedia, sms
+from simpylify.storage import StorageError, open_database
+from simpylify.storage import database as storage_db
+from simpylify.storage import schema
+
+ICCID = "8900000000000000001"
+OTHER_ICCID = "8900000000000000002"
+SRC = str(Path(__file__).resolve().parents[1] / "src")
+
+
+@pytest.fixture
+def path(tmp_path):
+    return tmp_path / "export" / "simpylify.db"
+
+
+def contact(number, **values):
+    return dict(source_file="MF/DF.TELECOM/EF.ADN", record_number=number, raw_record="00ff", **values)
+
+
+def test_category_columns_match_extractor_schemas():
+    modules = {"contacts": contacts, "multimedia": multimedia, "sms": sms,
+               "inventory": inventory, "files": files}
+    assert set(schema.CATEGORIES) == set(modules)
+    for name, module in modules.items():
+        assert tuple(column for column, _ in schema.CATEGORIES[name][1]) == module.COLUMNS
+
+
+def test_new_database_is_initialized_owner_only(path):
+    old = os.umask(0o022)
+    try:
+        with open_database(path) as db:
+            assert db.schema_version() == schema.MIGRATIONS[-1][0]
+            assert db.connection.execute("PRAGMA application_id").fetchone()[0] == schema.APPLICATION_ID
+            assert db.connection.execute("PRAGMA foreign_keys").fetchone()[0] == 1
+            assert db.connection.execute("PRAGMA journal_mode").fetchone()[0] == "delete"
+            migrations = db.connection.execute("SELECT version, description FROM schema_migrations").fetchall()
+            assert migrations == [(1, "initial schema")]
+            # The rollback journal exists only during a write and must not be more permissive.
+            db.connection.execute("BEGIN IMMEDIATE")
+            db.connection.execute("INSERT INTO cards (identity_kind, identity, first_seen_at) "
+                                  "VALUES ('label', 'x', 'now')")
+            journal = Path(str(path) + "-journal")
+            assert journal.exists()
+            assert journal.stat().st_mode & 0o777 == 0o600
+            db.connection.execute("ROLLBACK")
+    finally:
+        os.umask(old)
+    assert path.stat().st_mode & 0o777 == 0o600
+    assert path.parent.stat().st_mode & 0o777 == 0o700
+    assert not Path(str(path) + "-journal").exists()
+
+
+def test_foreign_keys_and_strict_types_are_enforced(path):
+    with open_database(path) as db:
+        with pytest.raises(sqlite3.IntegrityError):
+            db.connection.execute("INSERT INTO sessions (uuid, card_id, status, started_at, "
+                                  "simpylify_version, pysim_revision, config) "
+                                  "VALUES ('u', 999, 'pending', 'now', 'v', 'r', '{}')")
+        session = db.begin_session(ICCID, "iccid", ["contacts"])
+        with pytest.raises(sqlite3.IntegrityError):
+            db.connection.execute("INSERT INTO contacts (result_id, position, record_number) VALUES (?, 0, 'one')",
+                                  (session.results["contacts"],))
+
+
+def test_card_identity_multiple_cards_and_sessions(path):
+    with open_database(path) as db:
+        first = db.begin_session(ICCID, "iccid", ["contacts"])
+        again = db.begin_session(ICCID, "iccid", ["contacts"])
+        label = db.begin_session(ICCID, "label", ["contacts"])
+        other = db.begin_session(OTHER_ICCID, "iccid", ["sms"])
+        assert first.card_id == again.card_id
+        assert len({first.card_id, label.card_id, other.card_id}) == 3
+        assert first.uuid != again.uuid
+        assert [s["id"] for s in db.sessions(first.card_id)] == [first.id, again.id]
+        assert [(c["identity_kind"], c["identity"]) for c in db.cards()] == [
+            ("iccid", ICCID), ("label", ICCID), ("iccid", OTHER_ICCID)]
+
+
+@pytest.mark.parametrize("identity, kind", [
+    ("", "label"), ("   ", "label"), ("12345", "iccid"), ("89000000000000000x1", "iccid"),
+    (ICCID, "imsi")])
+def test_invalid_identity_is_rejected(path, identity, kind):
+    with open_database(path) as db:
+        with pytest.raises(StorageError):
+            db.begin_session(identity, kind, ["contacts"])
+        assert db.cards() == []
+
+
+def test_invalid_category_selection_is_rejected(path):
+    with open_database(path) as db:
+        for categories in ([], ["contacts", "unknown"]):
+            with pytest.raises(StorageError):
+                db.begin_session(ICCID, "iccid", categories)
+        assert db.sessions() == []
+
+
+def test_session_statuses_and_empty_category(path):
+    with open_database(path) as db:
+        session = db.begin_session(ICCID, "iccid", ["contacts", "sms", "multimedia"],
+                                   config={"file_paths": []}, pysim_revision="a" * 40)
+        assert db.store_category(session, "contacts", [contact(1, name="synthetic")]) == "complete"
+        assert db.store_category(session, "sms", []) == "complete"
+        db.fail_category(session, "multimedia", "CardError")
+        assert db.finish_session(session) == "partial"
+        results = {r["category"]: r for r in db.category_results(session.id)}
+        assert results["contacts"]["record_count"] == 1
+        assert (results["sms"]["status"], results["sms"]["record_count"]) == ("complete", 0)
+        assert (results["multimedia"]["status"], results["multimedia"]["failure"]) == ("failed", "CardError")
+        stored = db.sessions()[0]
+        assert stored["pysim_revision"] == "a" * 40
+        assert json.loads(stored["config"]) == {"file_paths": []}
+        assert stored["completed_at"] is not None
+
+        complete = db.begin_session(ICCID, "iccid", ["sms"])
+        db.store_category(complete, "sms", [])
+        assert db.finish_session(complete) == "complete"
+        failed = db.begin_session(ICCID, "iccid", ["sms"])
+        assert db.finish_session(failed) == "failed"
+        assert db.category_results(failed.id)[0]["failure"] == "not completed"
+
+
+def test_partial_results_keep_rows_and_errors(path):
+    with open_database(path) as db:
+        session = db.begin_session(ICCID, "iccid", ["contacts"])
+        assert db.store_category(session, "contacts", [contact(1, decoding_error="bad")],
+                                 ["record 1: bad"]) == "partial"
+        result = session.results["contacts"]
+        assert db.rows(result)[0]["decoding_error"] == "bad"
+        assert db.errors(result) == ["record 1: bad"]
+
+
+@pytest.mark.parametrize("bad_row", [
+    {"unexpected": "field"},
+    dict(source_file="x", record_number="1"),
+    dict(source_file="x", record_number=True),
+    dict(source_file="x", record_number=1, raw_record="zz"),
+])
+def test_failed_store_rolls_back_and_preserves_history(path, bad_row):
+    with open_database(path) as db:
+        first = db.begin_session(ICCID, "iccid", ["contacts"])
+        db.store_category(first, "contacts", [contact(1, name="kept")])
+        db.finish_session(first)
+        second = db.begin_session(ICCID, "iccid", ["contacts"])
+        with pytest.raises(StorageError) as caught:
+            db.store_category(second, "contacts", [contact(1, name="private value"), bad_row])
+        assert "private" not in str(caught.value)
+        assert db.connection.execute("SELECT count(*) FROM contacts").fetchone()[0] == 1
+        assert db.category_results(second.id)[0]["status"] == "failed"
+        assert db.finish_session(second) == "failed"
+        assert db.rows(first.results["contacts"])[0]["name"] == "kept"
+
+
+def test_duplicates_and_changes_to_finished_results_are_rejected(path):
+    with open_database(path) as db:
+        session = db.begin_session(ICCID, "iccid", ["contacts", "sms"])
+        with pytest.raises(StorageError):
+            db.store_category(session, "contacts", [contact(1), contact(1)])
+        session = db.begin_session(ICCID, "iccid", ["contacts", "sms"])
+        db.store_category(session, "contacts", [contact(1, name="same"), contact(2, name="same")])
+        with pytest.raises(StorageError):
+            db.store_category(session, "contacts", [contact(3)])
+        result = session.results["contacts"]
+        conn = db.connection
+        with pytest.raises(sqlite3.IntegrityError, match="pending"):
+            conn.execute("INSERT INTO contacts (result_id, position, source_file) VALUES (?, 9, 'x')", (result,))
+        with pytest.raises(sqlite3.IntegrityError, match="immutable"):
+            conn.execute("UPDATE contacts SET name = 'changed'")
+        with pytest.raises(sqlite3.IntegrityError, match="immutable"):
+            conn.execute("UPDATE category_results SET status = 'pending' WHERE id = ?", (result,))
+        with pytest.raises(sqlite3.IntegrityError, match="pending sms"):
+            conn.execute("INSERT INTO sms (result_id, position, source_file) VALUES (?, 0, 'x')", (result,))
+        db.finish_session(session)
+        with pytest.raises(sqlite3.IntegrityError, match="immutable"):
+            conn.execute("UPDATE sessions SET status = 'complete' WHERE id = ?", (session.id,))
+        assert [r["name"] for r in db.rows(result)] == ["same", "same"]
+
+
+def test_values_round_trip_exactly(path):
+    raw = bytes(range(256)) * 256
+    text = "=SUM(A1)'); DROP TABLE cards; -- \u00e9\u4e2d\U0001f600\x00"
+    decoded = json.dumps({"text": "\u1234" * 65535}, ensure_ascii=True)
+    with open_database(path) as db:
+        session = db.begin_session("label'; DROP TABLE cards; --", "label", ["files", "sms"])
+        db.store_category(session, "files", [
+            dict(source_file="MF/EF.X", record_number=None, tag="", raw_data=raw.hex(), decoded_data=decoded),
+            dict(source_file="MF/EF.Y", raw_data=b"\x00\x01", read_status="9000"),
+            dict(source_file="MF/EF.Z", raw_data=""),
+        ])
+        db.store_category(session, "sms", [dict(source_file="s", record_number=1, body=text, number="+1")])
+        stored = db.rows(session.results["files"])
+        assert stored[0]["raw_data"] == raw and stored[0]["decoded_data"] == decoded
+        assert stored[0]["record_number"] is None and stored[0]["tag"] == ""
+        assert stored[1]["raw_data"] == b"\x00\x01"
+        assert stored[2]["raw_data"] == b""
+        assert db.rows(session.results["sms"])[0]["body"] == text
+        assert db.connection.execute("SELECT typeof(raw_data) FROM file_data LIMIT 1").fetchone()[0] == "blob"
+        assert db.cards()[0]["identity"] == "label'; DROP TABLE cards; --"
+
+
+def test_invalid_json_is_rejected(path):
+    with open_database(path) as db:
+        session = db.begin_session(ICCID, "iccid", ["files"])
+        with pytest.raises(StorageError):
+            db.store_category(session, "files", [dict(source_file="x", decoded_data="{not json")])
+
+
+def test_pending_session_does_not_block_new_sessions(path):
+    script = ("import os\nfrom simpylify.storage import open_database\n"
+              f"db = open_database({str(path)!r})\n"
+              f"s = db.begin_session({ICCID!r}, 'iccid', ['contacts', 'sms'])\n"
+              "db.store_category(s, 'contacts', [dict(source_file='a', record_number=1)])\n"
+              "os._exit(3)\n")
+    result = subprocess.run([sys.executable, "-c", script], env=dict(os.environ, PYTHONPATH=SRC))
+    assert result.returncode == 3
+    with open_database(path) as db:
+        interrupted = db.sessions()[0]
+        assert interrupted["status"] == "pending"
+        statuses = {r["category"]: r["status"] for r in db.category_results(interrupted["id"])}
+        assert statuses == {"contacts": "complete", "sms": "pending"}
+        session = db.begin_session(ICCID, "iccid", ["sms"])
+        db.store_category(session, "sms", [])
+        assert db.finish_session(session) == "complete"
+
+
+def test_concurrent_writer_waits_then_reports_lock(path):
+    with open_database(path) as first, open_database(path, timeout=0.1) as second:
+        first.connection.execute("BEGIN IMMEDIATE")
+        with pytest.raises(StorageError, match="locked"):
+            second.begin_session(ICCID, "iccid", ["sms"])
+        first.connection.execute("COMMIT")
+        session = second.begin_session(ICCID, "iccid", ["sms"])
+    # Another process holds the write lock briefly; a writer with a timeout waits.
+    script = ("import sqlite3, sys, time\n"
+              f"c = sqlite3.connect({str(path)!r}, isolation_level=None)\n"
+              "c.execute('BEGIN IMMEDIATE'); print('locked', flush=True)\n"
+              "time.sleep(0.5); c.execute('COMMIT')\n")
+    holder = subprocess.Popen([sys.executable, "-c", script], stdout=subprocess.PIPE, text=True)
+    try:
+        assert holder.stdout.readline().strip() == "locked"
+        with open_database(path, timeout=10) as third:
+            assert third.begin_session(ICCID, "iccid", ["sms"]).id > session.id
+    finally:
+        holder.wait(timeout=10)
+    assert holder.returncode == 0
+
+
+def test_disk_full_rolls_back_category(path):
+    with open_database(path) as db:
+        session = db.begin_session(ICCID, "iccid", ["files"])
+        pages = db.connection.execute("PRAGMA page_count").fetchone()[0]
+        db.connection.execute(f"PRAGMA max_page_count = {pages + 1}")
+        with pytest.raises(StorageError, match="full"):
+            db.store_category(session, "files", [dict(source_file="x", raw_data="ab" * 65535)])
+        assert db.connection.execute("SELECT count(*) FROM file_data").fetchone()[0] == 0
+
+
+def test_readonly_open_never_creates_or_writes(path, tmp_path):
+    with pytest.raises(StorageError, match="does not exist"):
+        open_database(path, readonly=True)
+    assert not path.parent.exists()
+    empty = tmp_path / "empty.db"
+    empty.touch()
+    with pytest.raises(StorageError, match="not been initialized"):
+        open_database(empty, readonly=True)
+    assert empty.stat().st_size == 0
+    with open_database(path) as db:
+        db.finish_session(db.begin_session(ICCID, "iccid", ["sms"]))
+    with open_database(path, readonly=True) as db:
+        assert db.sessions()[0]["status"] == "failed"
+        with pytest.raises(sqlite3.OperationalError, match="readonly"):
+            db.connection.execute("INSERT INTO cards (identity_kind, identity, first_seen_at) "
+                                  "VALUES ('label', 'x', 'now')")
+        with pytest.raises(StorageError, match="read-only"):
+            db.begin_session(OTHER_ICCID, "iccid", ["sms"])
+
+
+def unchanged(path, readonly=False):
+    original = path.read_bytes()
+    with pytest.raises(StorageError) as caught:
+        open_database(path, readonly=readonly)
+    assert path.read_bytes() == original
+    return str(caught.value)
+
+
+@pytest.mark.parametrize("readonly", [False, True])
+def test_unrelated_databases_are_rejected_unchanged(tmp_path, readonly):
+    for name, statement in (("table", "CREATE TABLE contacts (name TEXT)"),
+                            ("view", "CREATE VIEW v AS SELECT 1")):
+        path = tmp_path / (name + ".db")
+        connection = sqlite3.connect(path)
+        connection.execute(statement)
+        connection.close()
+        assert "not a SIMpylify database" in unchanged(path, readonly)
+    garbage = tmp_path / "garbage.db"
+    garbage.write_bytes(b"not a database" * 100)
+    assert "not a SQLite database" in unchanged(garbage, readonly)
+
+
+def test_newer_or_tampered_schema_is_rejected(path):
+    open_database(path).close()
+    connection = sqlite3.connect(path)
+    connection.execute("PRAGMA user_version = 99")
+    connection.close()
+    assert "newer" in unchanged(path)
+    connection = sqlite3.connect(path)
+    connection.execute("PRAGMA user_version = 1")
+    connection.execute("DROP TRIGGER contacts_update")
+    connection.close()
+    assert "does not match" in unchanged(path)
+    assert "does not match" in unchanged(path, readonly=True)
+
+
+def test_symlink_and_non_regular_paths_are_rejected(path, tmp_path):
+    target = tmp_path / "target.db"
+    target.write_bytes(b"")
+    link = tmp_path / "link.db"
+    link.symlink_to(target)
+    for readonly in (False, True):
+        with pytest.raises(StorageError):
+            open_database(link, readonly=readonly)
+    assert target.read_bytes() == b""
+    with pytest.raises(StorageError):
+        open_database(tmp_path)
+    fifo = tmp_path / "fifo.db"
+    os.mkfifo(fifo)
+    with pytest.raises(StorageError, match="regular file"):
+        open_database(fifo)
+
+
+def test_migrations_apply_in_order_and_readonly_requires_migration(path, monkeypatch):
+    open_database(path).close()
+    extra = (2, "synthetic test migration", ["CREATE INDEX synthetic_index ON cards (first_seen_at)"])
+    monkeypatch.setattr(schema, "MIGRATIONS", schema.MIGRATIONS + (extra,))
+    with pytest.raises(StorageError, match="requires migration"):
+        open_database(path, readonly=True)
+    with open_database(path) as db:
+        assert db.schema_version() == 2
+        assert [v for (v,) in db.connection.execute("SELECT version FROM schema_migrations ORDER BY version")] == [1, 2]
+    with open_database(path, readonly=True) as db:
+        assert db.schema_version() == 2
+
+
+def test_failed_migration_leaves_database_unchanged(path, monkeypatch):
+    open_database(path).close()
+    original = path.read_bytes()
+    broken = (2, "broken", ["CREATE INDEX ok_index ON cards (first_seen_at)", "CREATE TABLE cards (x)"])
+    monkeypatch.setattr(schema, "MIGRATIONS", schema.MIGRATIONS + (broken,))
+    with pytest.raises(StorageError):
+        open_database(path)
+    assert path.read_bytes() == original
+
+
+def test_old_sqlite_is_rejected(path, monkeypatch):
+    monkeypatch.setattr(storage_db.sqlite3, "sqlite_version_info", (3, 31, 1))
+    with pytest.raises(StorageError, match="3.37"):
+        open_database(path)
+    assert not path.exists()
+
+
+def test_storage_does_not_log_values(path, caplog):
+    with caplog.at_level("DEBUG"), open_database(path) as db:
+        session = db.begin_session(ICCID, "iccid", ["contacts"])
+        db.store_category(session, "contacts", [contact(1, name="private name")], ["private error"])
+        db.finish_session(session)
+    assert "private" not in caplog.text and ICCID not in caplog.text
+
+
+def test_extractor_rows_are_stored_without_extractor_changes(path):
+    class Decoder:
+        def decode_record_hex(self, raw, number):
+            return {"alpha_id": "Synthetic", "len_of_bcd": 2, "dialing_nr": "1",
+                    "ton_npi": {"type_of_number": "unknown"}, "ext1_record_id": 255}
+
+    class Card:
+        def records(self, path):
+            yield 1, "53" + "ff" * 13, Decoder(), None
+            yield 2, "", Decoder(), "security status not satisfied"
+
+    rows, errors = contacts.extract(Card())
+    with open_database(path) as db:
+        session = db.begin_session(ICCID, "iccid", ["contacts"])
+        assert db.store_category(session, "contacts", rows, errors) == "partial"
+        stored = db.rows(session.results["contacts"])
+    assert stored[0]["raw_record"] == bytes.fromhex("53" + "ff" * 13)
+    assert (stored[0]["name"], stored[0]["telephone_number"]) == ("Synthetic", "1")
+    assert stored[1]["raw_record"] == b"" and stored[1]["decoding_error"]

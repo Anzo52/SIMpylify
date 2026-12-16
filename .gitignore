@@ -226,3 +226,16 @@ sim-export/multimedia.csv
 sim-export/sms.csv
 sim-export/files.csv
 sim-export/inventory.csv
+# SIMpylify local extraction artifacts (sensitive card data)
+sim-export/
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+*.sqlite-journal
+.simpylify-*
+*.partial-*.csv
+# Synthetic fixtures must be committed explicitly under tests/fixtures/
+!tests/fixtures/**
