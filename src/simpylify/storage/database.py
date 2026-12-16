@@ -115,11 +115,13 @@ def _value(kind, value):
     return value if isinstance(value, str) else str(value)
 
 
-def _check_file(path, fd):
+def _check_file(path, fd, *, readonly=False):
     """Reject non-regular files and paths swapped after opening."""
     info = os.fstat(fd)
     if not stat.S_ISREG(info.st_mode):
         raise StorageError("Database path is not a regular file")
+    if not readonly and info.st_mode & 0o077:
+        raise StorageError("Writable database file must have owner-only permissions")
     current = os.stat(path, follow_symlinks=False)
     if (current.st_dev, current.st_ino) != (info.st_dev, info.st_ino):
         raise StorageError("Database path changed while opening")
@@ -158,7 +160,7 @@ def open_database(path, *, readonly=False, timeout=DEFAULT_TIMEOUT):
         raise StorageError(f"Cannot open database file ({type(exc).__name__})") from None
     connection = None
     try:
-        _check_file(path, fd)
+        _check_file(path, fd, readonly=readonly)
         readonly_target = f"file:{quote(str(path.resolve()))}?mode=ro"
         if not readonly:
             preflight = sqlite3.connect(readonly_target, timeout=timeout, isolation_level=None, uri=True)
@@ -175,7 +177,7 @@ def open_database(path, *, readonly=False, timeout=DEFAULT_TIMEOUT):
             target, uri = str(path), False
         connection = sqlite3.connect(target, timeout=timeout, isolation_level=None, uri=uri)
         # SQLite opens the path itself; verify it was not replaced meanwhile.
-        _check_file(path, fd)
+        _check_file(path, fd, readonly=readonly)
     except BaseException as exc:
         if connection is not None:
             connection.close()
@@ -236,9 +238,9 @@ class Database:
         connection = self.connection
         try:
             # trusted_schema=OFF limits what a crafted database schema can execute.
-            for pragma in ("foreign_keys = ON", "recursive_triggers = ON",
-                           "trusted_schema = OFF", "temp_store = MEMORY"):
-                connection.execute("PRAGMA " + pragma)
+            for pragma in ("PRAGMA foreign_keys = ON", "PRAGMA recursive_triggers = ON",
+                           "PRAGMA trusted_schema = OFF", "PRAGMA temp_store = MEMORY"):
+                connection.execute(pragma)
             if connection.execute("PRAGMA foreign_keys").fetchone()[0] != 1:
                 raise StorageError("SQLite foreign key enforcement is unavailable")
             if connection.execute("PRAGMA recursive_triggers").fetchone()[0] != 1:
@@ -294,7 +296,7 @@ class Database:
         if not categories or any(category not in schema.CATEGORIES for category in categories):
             raise StorageError("Unknown or empty category selection")
         try:
-            encoded = json.dumps(config or {}, sort_keys=True, ensure_ascii=False)
+            encoded = json.dumps({} if config is None else config, sort_keys=True, ensure_ascii=False)
         except (TypeError, ValueError):
             raise StorageError("Session configuration is not JSON serializable") from None
         now = _now()

@@ -44,6 +44,9 @@ def test_new_database_is_initialized_owner_only(path):
             assert db.schema_version() == schema.MIGRATIONS[-1][0]
             assert db.connection.execute("PRAGMA application_id").fetchone()[0] == schema.APPLICATION_ID
             assert db.connection.execute("PRAGMA foreign_keys").fetchone()[0] == 1
+            assert db.connection.execute("PRAGMA recursive_triggers").fetchone()[0] == 1
+            assert db.connection.execute("PRAGMA trusted_schema").fetchone()[0] == 0
+            assert db.connection.execute("PRAGMA temp_store").fetchone()[0] == 2
             assert db.connection.execute("PRAGMA journal_mode").fetchone()[0] == "delete"
             migrations = db.connection.execute("SELECT version, description FROM schema_migrations").fetchall()
             assert migrations == [(1, "initial schema")]
@@ -60,6 +63,23 @@ def test_new_database_is_initialized_owner_only(path):
     assert path.stat().st_mode & 0o777 == 0o600
     assert path.parent.stat().st_mode & 0o777 == 0o700
     assert not Path(str(path) + "-journal").exists()
+
+
+@pytest.mark.parametrize("mode", [0o604, 0o620, 0o640, 0o601, 0o666])
+def test_insecure_existing_database_is_rejected_for_writes(path, mode):
+    with open_database(path) as db:
+        db.finish_session(db.begin_session(ICCID, "iccid", ["sms"]))
+    path.chmod(mode)
+    original = path.read_bytes()
+    with pytest.raises(StorageError, match="owner-only permissions"):
+        open_database(path)
+    assert path.read_bytes() == original
+    assert path.stat().st_mode & 0o777 == mode
+    with open_database(path, readonly=True) as db:
+        assert db.sessions()[0]["status"] == "failed"
+    path.chmod(0o600)
+    with open_database(path) as db:
+        assert db.sessions()[0]["status"] == "failed"
 
 
 def test_foreign_keys_and_strict_types_are_enforced(path):
@@ -105,6 +125,17 @@ def test_invalid_category_selection_is_rejected(path):
             with pytest.raises(StorageError):
                 db.begin_session(ICCID, "iccid", categories)
         assert db.sessions() == []
+
+
+@pytest.mark.parametrize("config, expected", [
+    (None, {}), ({}, {}), ([], []), (False, False), (0, 0), ("", ""),
+    ({"enabled": True}, {"enabled": True}),
+])
+def test_session_configuration_is_preserved(path, config, expected):
+    with open_database(path) as db:
+        db.begin_session(ICCID, "iccid", ["contacts"], config=config)
+        assert db.sessions()[0]["config"] == json.dumps(
+            expected, sort_keys=True, ensure_ascii=False)
 
 
 def test_session_statuses_and_empty_category(path):
@@ -387,9 +418,11 @@ def test_unrelated_databases_are_rejected_unchanged(tmp_path, readonly):
         connection = sqlite3.connect(path)
         connection.execute(statement)
         connection.close()
+        path.chmod(0o600)
         assert "not a SIMpylify database" in unchanged(path, readonly)
     garbage = tmp_path / "garbage.db"
     garbage.write_bytes(b"not a database" * 100)
+    garbage.chmod(0o600)
     assert "not a SQLite database" in unchanged(garbage, readonly)
 
 
@@ -574,6 +607,7 @@ def test_foreign_wal_database_keeps_journal_mode(tmp_path):
     connection.execute("PRAGMA journal_mode = WAL")
     connection.execute("CREATE TABLE other (x)")
     connection.close()
+    path.chmod(0o600)
     with pytest.raises(StorageError, match="not a SIMpylify database"):
         open_database(path)
     connection = sqlite3.connect(path)
@@ -588,6 +622,7 @@ def test_hot_journal_is_rejected_without_recovery(tmp_path, foreign):
         connection = sqlite3.connect(path)
         connection.execute("CREATE TABLE other (x)")
         connection.close()
+        path.chmod(0o600)
     else:
         open_database(path).close()
     script = ("import os, sqlite3\n"

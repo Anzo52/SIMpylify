@@ -14,6 +14,7 @@ All notable changes to this project are documented here. Versions follow
 ### Changed
 - Writers reject databases that require hot-journal recovery before identity
   can be checked, without modifying the database or journal.
+- Writable SQLite opens reject database files with group or other permissions.
 - Contact and SMS storage requires non-null source files and record numbers.
 - `.gitignore` now excludes databases, journals, `sim-export/`, partial CSVs
   and provenance files.

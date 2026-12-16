@@ -40,7 +40,8 @@ integrity of the CSV files and SQLite databases used by downstream tools.
   `--raw-csv` preserves text but must be treated as potentially dangerous in
   spreadsheet applications.
 - SQLite access uses parameterized statements for every value. New database
-  files are `0600` (journals inherit this mode), new parent directories are
+  files are `0600` (journals inherit this mode), writable opens reject existing
+  files with group or other permissions, new parent directories are
   `0700`, symlinked or non-regular paths are refused, and temporary SQLite
   data is kept in memory. WAL sidecar files are not used.
 - Each category is stored in one transaction; failures roll back without
