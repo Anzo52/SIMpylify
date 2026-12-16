@@ -82,6 +82,38 @@ def test_insecure_existing_database_is_rejected_for_writes(path, mode):
         assert db.sessions()[0]["status"] == "failed"
 
 
+@pytest.mark.parametrize("mask", [0o000, 0o022, 0o077])
+def test_nested_database_directories_are_owner_only(tmp_path, mask):
+    existing = tmp_path / "existing"
+    existing.mkdir(mode=0o755)
+    existing.chmod(0o755)
+    path = existing / "first" / "second" / "simpylify.db"
+    old = os.umask(mask)
+    try:
+        with open_database(path):
+            pass
+    finally:
+        os.umask(old)
+    assert existing.stat().st_mode & 0o777 == 0o755
+    assert (existing / "first").stat().st_mode & 0o777 == 0o700
+    assert path.parent.stat().st_mode & 0o777 == 0o700
+
+
+def test_insecure_created_database_directory_is_rejected(tmp_path, monkeypatch):
+    original_mkdir = Path.mkdir
+
+    def insecure_mkdir(path, *args, **kwargs):
+        original_mkdir(path, *args, **kwargs)
+        path.chmod(0o755)
+
+    monkeypatch.setattr(Path, "mkdir", insecure_mkdir)
+    path = tmp_path / "first" / "second" / "simpylify.db"
+    with pytest.raises(StorageError, match="owner-only"):
+        open_database(path)
+    assert not (tmp_path / "first" / "second").exists()
+    assert not path.exists()
+
+
 def test_foreign_keys_and_strict_types_are_enforced(path):
     with open_database(path) as db:
         with pytest.raises(sqlite3.IntegrityError):
@@ -174,6 +206,28 @@ def test_partial_results_keep_rows_and_errors(path):
 
 
 @pytest.mark.parametrize("category", schema.CATEGORIES)
+def test_error_only_results_are_failed_and_preserve_errors(path, category):
+    with open_database(path) as db:
+        session = db.begin_session(ICCID, "iccid", [category])
+        assert db.store_category(session, category, iter(()), iter(["error"])) == "failed"
+        result = session.results[category]
+        stored = db.category_results(session.id)[0]
+        assert (stored["status"], stored["record_count"], stored["error_count"]) == ("failed", 0, 1)
+        assert db.rows(result) == []
+        assert db.errors(result) == ["error"]
+        assert db.finish_session(session) == "failed"
+        assert db.sessions()[0]["status"] == "failed"
+
+
+def test_error_only_and_complete_categories_make_partial_session(path):
+    with open_database(path) as db:
+        session = db.begin_session(ICCID, "iccid", ["contacts", "sms"])
+        assert db.store_category(session, "contacts", [], ["error"]) == "failed"
+        assert db.store_category(session, "sms", []) == "complete"
+        assert db.finish_session(session) == "partial"
+
+
+@pytest.mark.parametrize("category", schema.CATEGORIES)
 def test_result_finalization_validates_counts_and_status(path, category):
     with open_database(path) as db:
         session = db.begin_session(ICCID, "iccid", [category])
@@ -235,6 +289,39 @@ def test_failed_store_rolls_back_and_preserves_history(path, bad_row):
         assert db.category_results(second.id)[0]["status"] == "failed"
         assert db.finish_session(second) == "failed"
         assert db.rows(first.results["contacts"])[0]["name"] == "kept"
+
+
+@pytest.mark.parametrize("failure", ["rows", "errors", "binding", "error_text"])
+def test_unexpected_store_failures_are_reported_and_marked_failed(path, failure):
+    def broken(values):
+        yield from values
+        raise RuntimeError("sensitive exception text")
+
+    class BrokenText:
+        def __str__(self):
+            raise RuntimeError("sensitive exception text")
+
+    with open_database(path) as db:
+        session = db.begin_session(ICCID, "iccid", ["contacts"])
+        rows = [contact(1)]
+        errors = []
+        if failure == "rows":
+            rows = broken(rows)
+        elif failure == "errors":
+            errors = broken(["error"])
+        elif failure == "binding":
+            rows.append(contact(2**63))
+        else:
+            errors = [BrokenText()]
+
+        with pytest.raises(StorageError) as caught:
+            db.store_category(session, "contacts", rows, errors)
+        assert "sensitive" not in str(caught.value)
+        result = session.results["contacts"]
+        assert db.rows(result) == []
+        assert db.errors(result) == []
+        assert db.category_results(session.id)[0]["status"] == "failed"
+        assert db.finish_session(session) == "failed"
 
 
 def test_duplicates_and_changes_to_finished_results_are_rejected(path):

@@ -221,9 +221,10 @@ for error in errors:
 
 `simpylify.storage` provides a tested SQLite storage layer for multiple cards
 and extraction sessions. The CLI still writes CSV; switching the default
-extraction to SQLite is tracked in #7. See [DATABASE.md](docs/DATABASE.md)
-for the schema, transaction rules, and security limits (databases are not
-encrypted). Writable opens reject database files with group or other permissions.
+extraction to SQLite is tracked in #7. Newly created database parent directories
+are verified owner-only. See [DATABASE.md](docs/DATABASE.md) for the schema,
+transaction rules, and security limits (databases are not encrypted).
+Writable opens reject database files with group or other permissions.
 
 ## Extracted files and CSV columns
 

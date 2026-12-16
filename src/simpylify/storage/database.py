@@ -139,6 +139,18 @@ def _identity_version(db):
     return version, False
 
 
+def _create_parents(path):
+    missing = []
+    while not path.exists():
+        missing.append(path)
+        path = path.parent
+    for directory in reversed(missing):
+        directory.mkdir(mode=0o700)
+        info = directory.lstat()
+        if not stat.S_ISDIR(info.st_mode) or info.st_mode & 0o077:
+            raise StorageError("Cannot create owner-only database directory")
+
+
 def open_database(path, *, readonly=False, timeout=DEFAULT_TIMEOUT):
     """Open (and for writers, create or migrate) a SIMpylify database.
 
@@ -152,7 +164,7 @@ def open_database(path, *, readonly=False, timeout=DEFAULT_TIMEOUT):
     flags |= getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NONBLOCK", 0)
     try:
         if not readonly and not path.parent.exists():
-            path.parent.mkdir(parents=True, mode=0o700)
+            _create_parents(path.parent)
         fd = os.open(path, flags, 0o600)
     except FileNotFoundError:
         raise StorageError("Database does not exist") from None
@@ -318,7 +330,7 @@ class Database:
         return session
 
     def store_category(self, session, category, rows, errors=()):
-        """Atomically store extractor rows; errors make the result partial.
+        """Atomically store extractor rows and errors and finalize the result.
 
         On failure nothing is stored for the category, the result is marked
         failed when possible, and StorageError is raised.
@@ -328,8 +340,8 @@ class Database:
         names = [name for name, _ in columns]
         insert = (f"INSERT INTO {table} (result_id, position, {', '.join(names)}) "
                   f"VALUES (?, ?, {', '.join('?' * len(names))})")
-        errors = list(errors)
         try:
+            errors = list(errors)
             with self.transaction() as db:
                 count = 0
                 for position, row in enumerate(rows):
@@ -341,14 +353,16 @@ class Database:
                 for position, message in enumerate(errors):
                     db.execute("INSERT INTO extraction_errors (result_id, position, message) "
                                "VALUES (?, ?, ?)", (result_id, position, str(message)))
-                status = "partial" if errors else "complete"
+                status = ("partial" if count else "failed") if errors else "complete"
                 self._finish_result(db, result_id, status, count, len(errors))
-        except StorageError as exc:
+        except Exception as exc:
             try:
                 self.fail_category(session, category, "storage failed")
             except StorageError:
                 pass
-            raise exc from None
+            if isinstance(exc, StorageError):
+                raise
+            raise StorageError(f"Database operation failed ({type(exc).__name__})") from None
         return status
 
     def fail_category(self, session, category, failure):
