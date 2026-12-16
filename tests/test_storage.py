@@ -701,10 +701,14 @@ def test_history_rows_cannot_be_deleted_or_edited(path):
         conn = db.connection
         for statement in ("DELETE FROM sms", "DELETE FROM extraction_errors",
                           "UPDATE extraction_errors SET message = 'tampered'",
-                          "DELETE FROM category_results", "DELETE FROM sessions",
-                          "DELETE FROM cards", "UPDATE cards SET identity = 'other'"):
+                          "UPDATE cards SET identity = 'other'"):
             with pytest.raises(sqlite3.IntegrityError):
                 conn.execute(statement)
+        for table, message in (("category_results", "results cannot be deleted"),
+                               ("sessions", "sessions cannot be deleted"),
+                               ("cards", "stored cards are immutable")):
+            with pytest.raises(sqlite3.IntegrityError, match=message):
+                conn.execute(f"DELETE FROM {table}")
         assert len(db.rows(session.results["sms"])) == 1
         assert db.errors(session.results["sms"]) == ["e1"]
 
