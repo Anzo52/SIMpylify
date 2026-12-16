@@ -55,8 +55,9 @@ category's columns, freeze version 1's SQL and add a migration.
 
 Every record table has `result_id` (foreign key to `category_results`) and
 `position` (extraction order, unique per result). Contacts and SMS are also
-unique per result by `source_file` + `record_number`. Records are never
-identified by name, number, body, or payload: identical records are legitimate.
+unique per result by `source_file` + `record_number`; both fields are required
+and cannot be `NULL`. Records are never identified by name, number, body, or
+payload: identical records are legitimate.
 
 ### Types
 

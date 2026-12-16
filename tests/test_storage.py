@@ -69,7 +69,8 @@ def test_foreign_keys_and_strict_types_are_enforced(path):
                                   "VALUES ('u', 999, 'pending', 'now', 'v', 'r', '{}')")
         session = db.begin_session(ICCID, "iccid", ["contacts"])
         with pytest.raises(sqlite3.IntegrityError):
-            db.connection.execute("INSERT INTO contacts (result_id, position, record_number) VALUES (?, 0, 'one')",
+            db.connection.execute("INSERT INTO contacts (result_id, position, source_file, record_number) "
+                                  "VALUES (?, 0, 'x', 'one')",
                                   (session.results["contacts"],))
 
 
@@ -184,6 +185,45 @@ def test_duplicates_and_changes_to_finished_results_are_rejected(path):
         with pytest.raises(sqlite3.IntegrityError, match="immutable"):
             conn.execute("UPDATE sessions SET status = 'complete' WHERE id = ?", (session.id,))
         assert [r["name"] for r in db.rows(result)] == ["same", "same"]
+
+
+@pytest.mark.parametrize("category", ["contacts", "sms"])
+@pytest.mark.parametrize("field", ["source_file", "record_number"])
+@pytest.mark.parametrize("missing", [False, True])
+def test_record_identity_fields_are_required(path, category, field, missing):
+    with open_database(path) as db:
+        session = db.begin_session(ICCID, "iccid", [category])
+        row = dict(source_file="x", record_number=1)
+        if missing:
+            del row[field]
+        else:
+            row[field] = None
+        with pytest.raises(StorageError):
+            db.store_category(session, category, [dict(source_file="x", record_number=2), row])
+        assert db.rows(session.results[category]) == []
+        assert db.category_results(session.id)[0]["status"] == "failed"
+
+        pending = db.begin_session(ICCID, "iccid", [category])
+        with pytest.raises(sqlite3.IntegrityError, match="NOT NULL"):
+            db.connection.execute(
+                f"INSERT INTO {category} (result_id, position, source_file, record_number) "
+                "VALUES (?, 0, ?, ?)",
+                (pending.results[category], row.get("source_file"), row.get("record_number")))
+
+
+@pytest.mark.parametrize("category", ["contacts", "sms"])
+def test_record_identity_uniqueness(path, category):
+    with open_database(path) as db:
+        session = db.begin_session(ICCID, "iccid", [category])
+        row = dict(source_file="x", record_number=1)
+        with pytest.raises(StorageError):
+            db.store_category(session, category, [row, row])
+        assert db.rows(session.results[category]) == []
+
+        session = db.begin_session(ICCID, "iccid", [category])
+        rows = [row, dict(source_file="y", record_number=1), dict(source_file="x", record_number=2)]
+        assert db.store_category(session, category, rows) == "complete"
+        assert len(db.rows(session.results[category])) == 3
 
 
 def test_values_round_trip_exactly(path):
