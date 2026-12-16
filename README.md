@@ -108,6 +108,39 @@ execution is not a risk; raw CSV files can execute formulas when opened. Use a
 new output directory when changing modes for an already exported card:
 existing categories may be skipped, and older CSV rows are not converted.
 
+### SQLite output
+
+Use `--format sqlite` and set `--output` to the database file:
+
+```sh
+simpylify --format sqlite --output ./sim-export.sqlite
+simpylify --format sqlite --output ./sim-export.sqlite --contacts --sms
+```
+
+SQLite support uses Python's standard-library `sqlite3`; it adds no dependency.
+Each successful category is a table named `contacts`, `multimedia`, `sms`,
+`inventory`, or `files`, with a `card_id` column followed by that extractor's
+documented columns. SQLite stores ordinary text, numeric, binary and null values
+as native values. Dict/list values are JSON text; byte values nested inside
+those structures are hex strings. SQLite output is not apostrophe-prefixed, so
+use a trusted database client if exporting values onward to spreadsheets.
+
+Run-level transactions record category, attempt ID, completion status, output
+mode and best-available pySim revision in `_simpylify_attempts`. Metadata does
+not include the card ID or extracted content. Failed rows are preserved in
+separate tables named `CATEGORY_partial_<attempt-id>` and do not enter the
+complete category table. A retry can complete that category; a completed card
+is then skipped as with CSV output. `--dry-run` opens an existing database
+read-only and never creates a database. Existing unrelated SQLite databases,
+incompatible tables and pending interrupted attempts are rejected rather than
+modified. Use a new database or review it manually to recover.
+
+The database file is owner-only (`0600`). A database-specific advisory lock
+prevents concurrent SIMpylify writes to that database. It does not prevent
+other tools or users from modifying the file. SQLite and CSV are alternative
+output formats; CSV remains the default. CSV-only spreadsheet flags do not
+change values stored in SQLite.
+
 Select a different reader or output directory, or filter to specific modes:
 
 ```sh

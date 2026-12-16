@@ -19,9 +19,11 @@ class ExportStateError(ValueError):
 
 
 @contextmanager
-def output_lock(directory):
+def output_lock(directory, name=".simpylify.lock"):
     """Hold one nonblocking advisory lock for the entire output directory."""
-    path = directory / ".simpylify.lock"
+    if Path(name).name != name or not name.startswith(".simpylify"):
+        raise ExportStateError("Invalid output lock name")
+    path = directory / name
     fd = os.open(path, os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0) |
                  getattr(os, "O_NONBLOCK", 0), 0o600)
     try:

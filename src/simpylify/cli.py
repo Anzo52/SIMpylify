@@ -11,6 +11,7 @@ from .exporters.csv import (CSVSchemaError, commit_csv, contains_card_id, saniti
                             stage_csv, validate_csv)
 from .exporters.provenance import (ExportStateError, begin_attempt, output_lock,
                                    pysim_revision, read_state, save_state)
+from .exporters.sqlite import open_store
 from .extractors import contacts, multimedia, sms, inventory, files
 
 
@@ -54,10 +55,12 @@ def error_row_counts(rows):
 
 def parser():
     """Build CLI options for full or explicitly filtered extraction."""
-    result = argparse.ArgumentParser(description="Append accessible SIM records to CSV (all modes by default)")
+    result = argparse.ArgumentParser(description="Export accessible SIM records to CSV or SQLite")
     result.add_argument("--reader", type=int, default=0, help="PC/SC reader index (default: 0)")
     result.add_argument("--output", type=Path, default=Path("./sim-export"),
-                        help="output directory (default: ./sim-export)")
+                        help="CSV output directory or SQLite database file")
+    result.add_argument("--format", choices=("csv", "sqlite"), default="csv",
+                        help="output format (default: csv); SQLite uses one table per category")
     for name in ("contacts", "multimedia", "sms"):
         result.add_argument("--" + name, action="store_true", help=f"extract {name}")
     result.add_argument("--inventory", action="store_true",
@@ -156,6 +159,53 @@ def extract_selected(args, selected, states):
     return 1 if total_errors else 0
 
 
+def extract_sqlite_selected(args, selected, store):
+    total_errors = 0
+    with open_card(args.reader) as card:
+        revision = pysim_revision()
+        card_id = args.card_id if args.card_id is not None else card.card_id()
+        for name, module in selected.items():
+            attempt_id = None
+            publishing = False
+            try:
+                if store.has_card(name, card_id):
+                    print(f"{name}: skipped (card already present) -> {args.output}#{name}")
+                    continue
+                attempt_id = store.begin_attempt(name, "sqlite", revision)
+                try:
+                    if name == "files" and args.file_path:
+                        rows, errors = module.extract(card, paths=args.file_path)
+                    else:
+                        rows, errors = module.extract(card)
+                except Exception:
+                    store.fail_attempt(name, attempt_id)
+                    raise
+                publishing = True
+                store.finish_attempt(name, module.COLUMNS, rows, card_id,
+                                     attempt_id, errors, "sqlite")
+                print(f"{name}: {len(rows)} records, {len(errors)} errors -> {args.output}#{name}")
+                statuses = status_counts(rows)
+                if statuses:
+                    summary = ", ".join(f"{status}={count}" for status, count in sorted(statuses.items()))
+                    print(f"{name}: status rows: {summary}")
+                error_rows = error_row_counts(rows)
+                if error_rows:
+                    summary = ", ".join(f"{kind}={count}" for kind, count in sorted(error_rows.items()))
+                    print(f"{name}: error rows: {summary}")
+                if errors:
+                    logging.warning("%s: %d extraction errors; partial rows stored separately in SQLite",
+                                    name, len(errors))
+                total_errors += len(errors)
+            except Exception as exc:
+                total_errors += 1
+                if publishing:
+                    logging.error("%s: SQLite publication failed (%s); inspect provenance before retrying",
+                                  name, type(exc).__name__)
+                else:
+                    logging.error("%s: operation failed (%s)", name, type(exc).__name__)
+    return 1 if total_errors else 0
+
+
 def main(argv=None):
     """Extract selected categories and return 0 on success, 1 on any failure.
 
@@ -185,6 +235,19 @@ def main(argv=None):
             check_dependencies()
             print("Required pySim and PC/SC entry points are present; revision and full compatibility are not verified")
             return 0
+        if args.format == "sqlite":
+            schemas = {name: module.COLUMNS for name, module in selected.items()}
+            if args.dry_run:
+                with open_store(args.output, schemas, create=False):
+                    for name in selected:
+                        print(f"{name}: planned -> {args.output}#{name}")
+                print("Dry run: no card access or export performed")
+                return 0
+            args.output.parent.mkdir(parents=True, exist_ok=True)
+            lock_name = f".simpylify-{args.output.name}.lock"
+            with output_lock(args.output.parent, lock_name):
+                with open_store(args.output, schemas, create=True) as store:
+                    return extract_sqlite_selected(args, selected, store)
         if args.dry_run:
             validate_outputs(args.output, selected)
             for name in selected:

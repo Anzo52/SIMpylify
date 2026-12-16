@@ -29,6 +29,8 @@ integrity of the CSV files used by downstream tools.
 - Diagnostic logs contain counts and exception types rather than card payloads,
   ICCIDs, or user-supplied labels.
 - CSV exports are created or appended with owner-only `0600` permissions.
+- SQLite databases are created with owner-only `0600` permissions; their
+  transaction records exclude card identifiers and payloads.
 - Existing exports are checked for exact schemas, complete final lines, valid
   rows, and provenance before appending. A directory lock coordinates
   participating SIMpylify processes; CSV replacement is atomic.
@@ -51,6 +53,8 @@ integrity of the CSV files used by downstream tools.
   validation. Spreadsheet software may alter data when saving.
 - The directory lock is advisory and does not stop non-SIMpylify processes or
   malicious users with directory access from changing files.
+- The SQLite database lock is likewise advisory and does not protect against
+  external database clients or users with filesystem access.
 - No persistent cache stores card payloads, but the process, page cache,
   spreadsheet applications, backups, shell history, and process listings may
   retain sensitive values. Manual `--card-id` labels are command-line visible.
