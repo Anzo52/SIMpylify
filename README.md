@@ -302,3 +302,6 @@ See [CONTRIBUTING.md](docs/CONTRIBUTING.md) for development setup and testing,
 [THREAT_MODEL.md](docs/THREAT_MODEL.md) for security assumptions and limits,
 [ISSUE_POLICY.md](docs/ISSUE_POLICY.md) for issue handling, and
 [PR_POLICY.md](docs/PR_POLICY.md) for pull request requirements.
+Planned work is tracked in [ROADMAP.md](docs/ROADMAP.md), current state in
+[STATUS.md](docs/STATUS.md), and design in [ARCHITECTURE.md](docs/ARCHITECTURE.md).
+Coding agents should follow [AGENTS.md](AGENTS.md).
