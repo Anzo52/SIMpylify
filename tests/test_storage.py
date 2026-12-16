@@ -82,6 +82,38 @@ def test_insecure_existing_database_is_rejected_for_writes(path, mode):
         assert db.sessions()[0]["status"] == "failed"
 
 
+@pytest.mark.parametrize("mask", [0o000, 0o022, 0o077])
+def test_nested_database_directories_are_owner_only(tmp_path, mask):
+    existing = tmp_path / "existing"
+    existing.mkdir(mode=0o755)
+    existing.chmod(0o755)
+    path = existing / "first" / "second" / "simpylify.db"
+    old = os.umask(mask)
+    try:
+        with open_database(path):
+            pass
+    finally:
+        os.umask(old)
+    assert existing.stat().st_mode & 0o777 == 0o755
+    assert (existing / "first").stat().st_mode & 0o777 == 0o700
+    assert path.parent.stat().st_mode & 0o777 == 0o700
+
+
+def test_insecure_created_database_directory_is_rejected(tmp_path, monkeypatch):
+    original_mkdir = Path.mkdir
+
+    def insecure_mkdir(path, *args, **kwargs):
+        original_mkdir(path, *args, **kwargs)
+        path.chmod(0o755)
+
+    monkeypatch.setattr(Path, "mkdir", insecure_mkdir)
+    path = tmp_path / "first" / "second" / "simpylify.db"
+    with pytest.raises(StorageError, match="owner-only"):
+        open_database(path)
+    assert not (tmp_path / "first" / "second").exists()
+    assert not path.exists()
+
+
 def test_foreign_keys_and_strict_types_are_enforced(path):
     with open_database(path) as db:
         with pytest.raises(sqlite3.IntegrityError):

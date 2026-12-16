@@ -127,6 +127,18 @@ def _check_file(path, fd, *, readonly=False):
         raise StorageError("Database path changed while opening")
 
 
+def _create_parents(path):
+    missing = []
+    while not path.exists():
+        missing.append(path)
+        path = path.parent
+    for directory in reversed(missing):
+        directory.mkdir(mode=0o700)
+        info = directory.lstat()
+        if not stat.S_ISDIR(info.st_mode) or info.st_mode & 0o077:
+            raise StorageError("Cannot create owner-only database directory")
+
+
 def open_database(path, *, readonly=False, timeout=DEFAULT_TIMEOUT):
     """Open (and for writers, create or migrate) a SIMpylify database.
 
@@ -140,7 +152,7 @@ def open_database(path, *, readonly=False, timeout=DEFAULT_TIMEOUT):
     flags |= getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NONBLOCK", 0)
     try:
         if not readonly and not path.parent.exists():
-            path.parent.mkdir(parents=True, mode=0o700)
+            _create_parents(path.parent)
         fd = os.open(path, flags, 0o600)
     except FileNotFoundError:
         raise StorageError("Database does not exist") from None
