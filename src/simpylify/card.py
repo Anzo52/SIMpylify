@@ -2,6 +2,7 @@
 
 from argparse import Namespace
 from contextlib import contextmanager
+from importlib import import_module
 import logging
 import sys
 
@@ -23,6 +24,30 @@ def select_reader(readers, index):
     return index
 
 
+def check_dependencies():
+    """Check the card setup entry points without opening a reader."""
+    # pySim log messages can contain card data, including raw APDU responses.
+    logging.getLogger("pySim").setLevel(logging.CRITICAL + 1)
+    root = logging.getLogger()
+    root_level = root.level
+    try:
+        from smartcard.System import readers
+        app = import_module("pySim.app")
+        pcsc = import_module("pySim.transport.pcsc")
+    except ImportError as exc:
+        raise CardError("Install pyscard and Osmocom pySim and its dependencies") from exc
+    finally:
+        # Importing pySim.log changes the root logger's level.
+        root.setLevel(root_level)
+    init_card = getattr(app, "init_card", None)
+    PcscSimLink = getattr(pcsc, "PcscSimLink", None)
+    if not callable(readers) or not callable(init_card) or not callable(PcscSimLink):
+        raise CardError("Installed Osmocom pySim is incompatible: required entry points are missing")
+    logging.getLogger(__name__).debug(
+        "pySim compatibility: required entry points are present; full compatibility is not verified")
+    return readers, init_card, PcscSimLink
+
+
 @contextmanager
 def open_card(index=0):
     """Yield a read-only adapter on basic channel 0 and always disconnect.
@@ -31,19 +56,9 @@ def open_card(index=0):
     authentication command is issued; callers must treat exception text as
     potentially sensitive. Upstream payload logging remains disabled.
     """
-    # pySim log messages can contain card data, including raw APDU responses.
-    logging.getLogger("pySim").setLevel(logging.CRITICAL + 1)
-    root = logging.getLogger()
-    root_level = root.level
-    try:
-        from smartcard.System import readers
-        from pySim.app import init_card
-        from pySim.transport.pcsc import PcscSimLink
-    except ImportError as exc:
-        raise CardError("Install pyscard and Osmocom pySim and its dependencies") from exc
-    finally:
-        # Importing pySim.log changes the root logger's level.
-        root.setLevel(root_level)
+    readers, init_card, PcscSimLink = check_dependencies()
+    logging.getLogger(__name__).warning(
+        "pySim compatibility: required entry points are present; installed revision and full compatibility are not verified")
     link = None
     try:
         selected = select_reader(readers(), index)

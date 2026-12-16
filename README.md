@@ -1,6 +1,6 @@
 # SIMpylify
 
-SIMpylify is a Python 3.11+ command-line tool that reads accessible legacy SIM files through PC/SC and exports records to CSV. It uses `pyscard` for PC/SC reader access and Osmocom's pySim APIs for card setup and SIM file operations. It is read-only and does not provide a PIN entry option.
+SIMpylify is a Python 3.11+ diagnostic and export tool that reads accessible legacy SIM files through PC/SC and exports records to CSV. It uses `pyscard` for PC/SC reader access and Osmocom's pySim APIs for card setup and SIM file operations. It is read-only, does not provide a PIN entry option, and is not an exhaustive SIM discovery tool.
 
 **Hardware validation:** Local Linux validation used an Alcor Micro AU9540 PC/SC reader. An earlier card/session completed contact and SMS extraction; multimedia selection returned `9404`. Later validation found 303 known paths and 164 successfully decoded generic data rows, while 71 files returned `6982` (security status not satisfied) and the multimedia directory returned `6a82` (file not found). Access depends on the card and session: earlier success does not guarantee a later read. All checks were read-only, and temporary payload exports were removed.
 
@@ -16,17 +16,25 @@ sudo systemctl enable --now pcscd
 
 To check whether PC/SC detects a reader, run `pcsc_scan` and stop it with Ctrl+C.
 
-From the SIMpylify repository root, clone **Osmocom's pySim source repository** beside this checkout. Do not install the unrelated `pySim` package from PyPI. The tested upstream revision is `eefd288693c4f64a9804105214192306e2fe64fb` (2026-12-08). Create and activate a virtual environment, then install that checkout and SIMpylify:
+From the SIMpylify repository root, create a virtual environment and run the
+shared setup script. It clones **Osmocom's pySim source repository** beside
+this checkout at tested revision `eefd288693c4f64a9804105214192306e2fe64fb`
+(2026-12-08), then installs pySim and SIMpylify with test dependencies. Do not
+install the unrelated `pySim` package from PyPI.
 
 ```sh
-git clone https://github.com/osmocom/pysim.git ../pysim
-git -C ../pysim checkout --detach eefd288693c4f64a9804105214192306e2fe64fb
 python3 -m venv .venv
 . .venv/bin/activate
-python -m pip install -e ../pysim -e '.[test]'
+sh scripts/setup.sh
+simpylify --check-dependencies
 ```
 
-If the checkout or virtual environment already exists, reuse it rather than overwriting it; check for local changes before switching the pySim revision. `requirements.txt` installs this project from `pyproject.toml`, the single source of its runtime dependencies. pySim must still be installed separately from the pinned checkout. Transitive dependencies are not locked.
+Set `PYSIM_DIR` to use a different checkout path. The script refuses an existing
+checkout with local changes or a different revision; it does not switch or
+overwrite it. Reuse an existing virtual environment rather than overwriting it.
+`requirements.txt` installs this project from `pyproject.toml`, the single
+source of its runtime dependencies. pySim must still be installed separately
+from the pinned checkout. Transitive dependencies are not locked.
 
 The card adapter uses `pySim.app.init_card` and `pySim.transport.pcsc.PcscSimLink`. These are upstream APIs; other pySim revisions may differ.
 
@@ -53,6 +61,10 @@ error. To retry, refresh data, or include additional `--file-path` values for an
 already exported card, use a new `--output` directory; changing the contents of
 the card does not automatically refresh prior rows. A header-only CSV contains
 no card ID, so a category that produced no rows will be attempted again.
+For example, after a partial contacts export, retry just that category with
+`simpylify --contacts --output ./retry-contacts`. Keep the old export until
+you have reviewed the new one; do not append it blindly to the partial data.
+This is a category-level retry, not an automatic record-level resume.
 
 If the ICCID cannot be read, extraction stops without writing CSV rows. When
 you know which card is inserted, you can instead supply a stable, nonempty
@@ -67,6 +79,18 @@ Archive those files or choose a new `--output` directory before exporting; the
 tool cannot reliably assign old rows to a card. Do not run simultaneous exports
 to the same directory.
 
+By default, CSV exports mitigate common spreadsheet formula injection by
+prefixing an apostrophe to
+text beginning with `=`, `+`, `-`, or `@` after leading whitespace, or beginning
+with a tab, carriage return, or newline. This changes CSV values, including
+international phone numbers, and may not protect every spreadsheet or importer;
+disable formula evaluation and use a trusted importer. Manual card
+labels that would require a prefix are rejected to preserve exact card identity.
+Use `--raw-csv` only when original text is required and spreadsheet formula
+execution is not a risk; raw CSV files can execute formulas when opened. Use a
+new output directory when changing modes or upgrading from earlier versions:
+existing categories may be skipped, and older CSV rows are not converted.
+
 Select a different reader or output directory, or filter to specific modes:
 
 ```sh
@@ -79,6 +103,24 @@ with category flags; use `--all --file-path PATH` to include an additional
 explicit path. `python -m simpylify` is equivalent to the installed command.
 
 `--verbose` enables diagnostic logging. pySim logging is suppressed to avoid logging card data, including raw APDU responses. A normal run prints a record/error count and output path for each selected category.
+
+When rows contain explicitly reported non-success status words, the CLI groups
+them by code and reports how many rows mention each code. These are row counts,
+not total error counts: file-level errors and statuses not explicitly represented
+in rows may be omitted. Rows containing error details are also grouped into
+access-denied, file-not-found, decode-failed, and other categories without
+printing the details. A runtime check reports whether the
+pySim card initialization and PC/SC transport entry points are present. This
+does not verify the installed revision or guarantee full API compatibility;
+the revision documented in the installation instructions remains the tested one.
+Use `simpylify --check-dependencies` to perform the same entry-point check
+without opening a card or creating output files. It exits nonzero when imports
+or required entry points are unavailable.
+
+Use `simpylify --dry-run` with any category and output options to validate
+existing selected CSVs and show the planned output paths. It does not create
+directories, connect to a reader, read a card, or test card access or output
+writability. Invalid existing exports produce a nonzero exit status.
 
 ### Known-path inventory and generic decoding
 
@@ -203,6 +245,14 @@ Install the pinned pySim checkout and optional test dependency as above, then ru
 pytest
 ```
 
+## Publishing
+
+Do not publish to PyPI until the supported Osmocom pySim installation and
+compatibility strategy is independently verified for packaged installs, the
+complete test suite passes, and release installation instructions are confirmed.
+`--check-dependencies` checks entry points only; it is not proof of compatibility
+or of the installed upstream revision.
+
 ## Implementation and maintenance
 
 - The card adapter owns pySim's stateful file selection and read-only transport.
@@ -232,5 +282,6 @@ suite from the repository root:
 ## Contributing
 
 See [CONTRIBUTING.md](docs/CONTRIBUTING.md) for development setup and testing,
+[THREAT_MODEL.md](docs/THREAT_MODEL.md) for security assumptions and limits,
 [ISSUE_POLICY.md](docs/ISSUE_POLICY.md) for issue handling, and
 [PR_POLICY.md](docs/PR_POLICY.md) for pull request requirements.

@@ -1,6 +1,10 @@
 """Synthetic regressions for extraction, privacy, CSV, and CLI contracts."""
 
 import csv
+import logging
+import os
+from pathlib import Path
+import subprocess
 import sys
 import types
 from contextlib import contextmanager
@@ -183,6 +187,27 @@ def test_csv_schema_quoting_and_append(tmp_path):
     assert path.stat().st_mode & 0o777 == 0o600
 
 
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        ("=SUM(A1:A2)", "'=SUM(A1:A2)"),
+        ("  +cmd", "'  +cmd"),
+        ("\t-2", "'\t-2"),
+        ("\ttext", "'\ttext"),
+        ("@function()", "'@function()"),
+        ("normal value", "normal value"),
+        (1234, 1234),
+        (-12, "'-12"),
+    ],
+)
+def test_csv_neutralizes_spreadsheet_formula_values(tmp_path, value, expected):
+    path = tmp_path / "contacts.csv"
+    write_csv(path, contacts.COLUMNS, [{"name": value}])
+    with path.open(encoding="utf-8", newline="") as stream:
+        row = next(csv.DictReader(stream))
+    assert row["name"] == str(expected)
+
+
 @pytest.mark.parametrize("contents", ["", "wrong,header\n", "name,record_number"])
 def test_csv_rejects_incompatible_existing_files(tmp_path, contents):
     path = tmp_path / "contacts.csv"
@@ -214,7 +239,241 @@ def test_contains_card_id_handles_quoted_multiline_fields_and_exact_matches(tmp_
     assert not contains_card_id(path, columns, "card")
 
 
-@pytest.mark.parametrize("bad_row", ['"unterminated\n', 'card-a,too,few\n'])
+def test_spreadsheet_safe_rejects_formula_card_id_without_collision(tmp_path):
+    path = tmp_path / "contacts.csv"
+    columns = ("card_id", *contacts.COLUMNS)
+    write_csv(path, columns, [{"card_id": "'=CARD-A", "name": "First"}], spreadsheet_safe=True)
+    assert not contains_card_id(path, columns, "=CARD-A")
+    with pytest.raises(CSVSchemaError, match="Card ID"):
+        write_csv(path, columns, [{"card_id": "=CARD-A"}], spreadsheet_safe=True)
+    assert contains_card_id(path, columns, "'=CARD-A")
+
+
+def test_csv_raw_mode_preserves_text_and_rejects_extra_fields(tmp_path):
+    path = tmp_path / "contacts.csv"
+    write_csv(path, contacts.COLUMNS, [{"name": "+123"}], spreadsheet_safe=False)
+    with path.open(encoding="utf-8", newline="") as stream:
+        assert next(csv.DictReader(stream))["name"] == "+123"
+    with pytest.raises(ValueError, match="fields not in fieldnames"):
+        write_csv(path, contacts.COLUMNS, [{"unexpected": "value"}], spreadsheet_safe=True)
+
+
+def test_csv_rejects_malformed_existing_rows_before_append(tmp_path):
+    path = tmp_path / "contacts.csv"
+    original = ",".join(contacts.COLUMNS) + "\nwrong,number\n"
+    path.write_text(original, encoding="utf-8")
+    with pytest.raises(CSVSchemaError, match="malformed row"):
+        write_csv(path, contacts.COLUMNS, [{"name": "new"}])
+    assert path.read_text(encoding="utf-8") == original
+
+
+def test_cli_spreadsheet_safe_export_and_card_identity(tmp_path, monkeypatch):
+    @contextmanager
+    def opened(index):
+        yield SimpleNamespace(card_id=lambda: "card-a")
+
+    monkeypatch.setattr(cli, "open_card", opened)
+    monkeypatch.setattr(contacts, "extract", lambda card: ([{"name": "=1+1"}], []))
+    args = ["--contacts", "--output", str(tmp_path)]
+    assert cli.main(args) == 0
+    assert cli.main(args) == 0
+    with (tmp_path / "contacts.csv").open(newline="", encoding="utf-8") as stream:
+        rows = list(csv.DictReader(stream))
+    assert len(rows) == 1
+    assert rows[0]["name"] == "'=1+1"
+    assert rows[0]["card_id"] == "card-a"
+    with pytest.raises(SystemExit) as exc:
+        cli.main(args + ["--card-id", "=unsafe"])
+    assert exc.value.code == 2
+
+
+def test_cli_raw_csv_explicitly_preserves_formula_text(tmp_path, monkeypatch):
+    @contextmanager
+    def opened(index):
+        yield SimpleNamespace(card_id=lambda: "card-a")
+
+    monkeypatch.setattr(cli, "open_card", opened)
+    monkeypatch.setattr(contacts, "extract", lambda card: ([{"name": "=1+1"}], []))
+    assert cli.main(["--contacts", "--raw-csv", "--output", str(tmp_path)]) == 0
+    with (tmp_path / "contacts.csv").open(newline="", encoding="utf-8") as stream:
+        assert next(csv.DictReader(stream))["name"] == "=1+1"
+
+
+def test_cli_partial_result_with_row_is_skipped_on_retry(tmp_path, monkeypatch):
+    @contextmanager
+    def opened(index):
+        yield SimpleNamespace(card_id=lambda: "card-a")
+
+    calls = []
+    def partial(card):
+        calls.append(True)
+        return [{"name": "partial"}], ["record failed"]
+
+    monkeypatch.setattr(cli, "open_card", opened)
+    monkeypatch.setattr(contacts, "extract", partial)
+    args = ["--contacts", "--output", str(tmp_path)]
+    assert cli.main(args) == 1
+    assert cli.main(args) == 0
+    assert len(calls) == 1
+    with (tmp_path / "contacts.csv").open(newline="", encoding="utf-8") as stream:
+        assert [row["name"] for row in csv.DictReader(stream)] == ["partial"]
+
+
+def test_cli_extracts_through_mock_pcsc_transport(tmp_path, monkeypatch, caplog):
+    events = []
+    channel = SimpleNamespace(
+        selected_file=Decoder({1: {"alpha_id": "Alice", "dialing_nr": "123"}}),
+        select=lambda path: events.append(("select", path)),
+        selected_file_num_of_rec=lambda: 1,
+        read_record=lambda number: ("1234", "9000"),
+    )
+    link = SimpleNamespace(disconnect=lambda: events.append(("disconnect",)))
+    modules = {name: types.ModuleType(name) for name in (
+        "smartcard", "smartcard.System", "pySim", "pySim.app",
+        "pySim.transport", "pySim.transport.pcsc"
+    )}
+    modules["smartcard.System"].readers = lambda: [object()]
+    modules["pySim.app"].init_card = lambda transport: (SimpleNamespace(lchan={0: channel}), None)
+    modules["pySim.transport.pcsc"].PcscSimLink = lambda options: link
+    for name, module in modules.items():
+        monkeypatch.setitem(sys.modules, name, module)
+
+    caplog.set_level(logging.DEBUG, logger="simpylify.card")
+    assert cli.main(["--contacts", "--card-id", "test-card", "--output", str(tmp_path)]) == 0
+    with (tmp_path / "contacts.csv").open(newline="", encoding="utf-8") as stream:
+        rows = list(csv.DictReader(stream))
+    assert [(row["card_id"], row["name"], row["telephone_number"]) for row in rows] == [
+        ("test-card", "Alice", "123")
+    ]
+    assert events == [("select", contacts.PATH), ("disconnect",)]
+    assert "required entry points are present" in caplog.text
+    assert "full compatibility are not verified" in caplog.text
+
+
+@pytest.mark.parametrize("missing", ["init_card", "PcscSimLink"])
+def test_cli_reports_incompatible_pysim_api(tmp_path, monkeypatch, caplog, missing):
+    modules = {name: types.ModuleType(name) for name in (
+        "smartcard", "smartcard.System", "pySim", "pySim.app",
+        "pySim.transport", "pySim.transport.pcsc"
+    )}
+    modules["smartcard.System"].readers = lambda: [object()]
+    modules["pySim.app"].init_card = lambda link: None
+    modules["pySim.transport.pcsc"].PcscSimLink = lambda options: None
+    target = modules["pySim.app" if missing == "init_card" else "pySim.transport.pcsc"]
+    monkeypatch.delattr(target, missing)
+    for name, module in modules.items():
+        monkeypatch.setitem(sys.modules, name, module)
+
+    assert cli.main(["--contacts", "--card-id", "test-card", "--output", str(tmp_path)]) == 1
+    assert "pySim is incompatible" in caplog.text
+    assert not (tmp_path / "contacts.csv").exists()
+
+
+def test_cli_groups_status_rows_without_logging_payload(tmp_path, monkeypatch, capsys):
+    @contextmanager
+    def opened(index):
+        yield SimpleNamespace(card_id=lambda: "card-a")
+
+    rows = [
+        {"select_status": "9000", "read_status": "6982",
+         "decoding_error": "secret message (SW=6982)"},
+        {"select_status": "6A82"},
+        {"select_status": "9000", "read_status": "6982"},
+        {"select_status": "ancestor_unavailable"},
+    ]
+    monkeypatch.setattr(cli, "open_card", opened)
+    monkeypatch.setattr(inventory, "extract", lambda card: (rows, ["private"]))
+    assert cli.main(["--inventory", "--output", str(tmp_path)]) == 1
+    output = capsys.readouterr().out
+    assert "status rows: 6982=2, 6a82=1" in output
+    assert "error rows: access denied=1" in output
+    assert "secret message" not in output
+    assert "private" not in output
+
+
+def test_dependency_check_does_not_open_reader_or_create_output(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(cli, "check_dependencies", lambda: None)
+    monkeypatch.setattr(cli, "open_card", lambda index: pytest.fail("reader opened"))
+    output = tmp_path / "not-created"
+    assert cli.main(["--check-dependencies", "--output", str(output)]) == 0
+    assert not output.exists()
+    assert "full compatibility are not verified" in capsys.readouterr().out
+
+
+def test_dependency_check_reports_failure_without_card_access(tmp_path, monkeypatch, caplog):
+    def incompatible():
+        raise CardError("Installed Osmocom pySim is incompatible: required entry points are missing")
+    monkeypatch.setattr(cli, "check_dependencies", incompatible)
+    assert cli.main(["--check-dependencies", "--output", str(tmp_path)]) == 1
+    assert "pySim is incompatible" in caplog.text
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_setup_refuses_existing_non_checkout(tmp_path):
+    existing = tmp_path / "existing"
+    existing.mkdir()
+    marker = existing / "keep"
+    marker.write_text("unchanged", encoding="utf-8")
+    script = Path(__file__).resolve().parents[1] / "scripts" / "setup.sh"
+    result = subprocess.run(
+        ["sh", str(script)], env={**os.environ, "PYSIM_DIR": str(existing)},
+        capture_output=True, text=True, check=False,
+    )
+    assert result.returncode != 0
+    assert "not a git checkout" in result.stderr
+    assert marker.read_text(encoding="utf-8") == "unchanged"
+
+
+@pytest.mark.parametrize("dirty,expected", [
+    (False, "not at the tested revision"),
+    (True, "has local changes"),
+])
+def test_setup_preserves_existing_checkout(tmp_path, dirty, expected):
+    repo = tmp_path / "pysim"
+    repo.mkdir()
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    marker = repo / "keep"
+    marker.write_text("original", encoding="utf-8")
+    subprocess.run(["git", "-C", str(repo), "add", "keep"], check=True)
+    subprocess.run(["git", "-C", str(repo), "-c", "user.name=Test",
+                    "-c", "user.email=test@example.invalid", "commit", "-qm", "test"], check=True)
+    if dirty:
+        marker.write_text("modified", encoding="utf-8")
+    script = Path(__file__).resolve().parents[1] / "scripts" / "setup.sh"
+    result = subprocess.run(
+        ["sh", str(script)], env={**os.environ, "PYSIM_DIR": str(repo)},
+        capture_output=True, text=True, check=False,
+    )
+    assert result.returncode != 0
+    assert expected in result.stderr
+    assert marker.read_text(encoding="utf-8") == ("modified" if dirty else "original")
+
+
+def test_cli_dry_run_does_not_open_reader_or_create_output(tmp_path, monkeypatch, capsys):
+    def unexpected(index):
+        pytest.fail("dry run must not access the reader")
+    monkeypatch.setattr(cli, "open_card", unexpected)
+    output = tmp_path / "not-created"
+    assert cli.main(["--dry-run", "--sms", "--output", str(output)]) == 0
+    assert not output.exists()
+    assert "sms: planned" in capsys.readouterr().out
+
+
+def test_cli_dry_run_rejects_malformed_existing_rows(tmp_path, monkeypatch):
+    def unexpected(index):
+        pytest.fail("dry run must not access the reader")
+    monkeypatch.setattr(cli, "open_card", unexpected)
+    path = tmp_path / "sms.csv"
+    original = ",".join(("card_id", *sms.COLUMNS)) + "\ncard,broken\n"
+    path.write_text(original, encoding="utf-8")
+    assert cli.main(["--dry-run", "--sms", "--output", str(tmp_path)]) == 1
+    assert path.read_text(encoding="utf-8") == original
+
+
+@pytest.mark.parametrize("bad_row", [
+    '"unterminated\n', 'card-a,too,few\n', '"card-a"junk,field\n',
+    "card-a," + ",".join(["x"] * (len(contacts.COLUMNS) + 1)) + "\n",
+])
 def test_contains_card_id_rejects_malformed_rows(tmp_path, bad_row):
     path = tmp_path / "contacts.csv"
     columns = ("card_id", *contacts.COLUMNS)

@@ -4,6 +4,8 @@ import json
 from contextlib import contextmanager
 from types import SimpleNamespace
 
+import pytest
+
 from pySim.exceptions import SwMatchError
 from pySim.filesystem import CardMF, CardDF, CardADF, TransparentEF, LinFixedEF
 from pySim.ts_51_011 import EF_ICCID, EF_EXT
@@ -203,14 +205,16 @@ def test_explicit_missing_path_and_directory_are_errors():
     assert len(errors) == 3  # Includes the synthetic protected file.
 
 
-def test_explicit_mismatched_structure_is_not_read():
+@pytest.mark.parametrize("structure", ["ber_tlv", "linear_fixed", "unknown", None])
+def test_explicit_mismatched_structure_is_not_read(structure):
     channel = ExplicitChannel()
-    channel.selected_file_structure = lambda: "ber_tlv"
+    channel.selected_file_structure = lambda: structure
     rows, errors = files.extract(PySimCard(channel), paths=["MF/6f99"])
     row = next(row for row in rows if row["source_file"] == "MF/6f99")
     assert row["select_status"] == "failed"
     assert row["decoding_error"] == "Unsupported or mismatched file structure"
     assert len(errors) == 2
+    assert ("binary", 10) not in channel.calls[channel.calls.index(("path", "MF/6f99")):]
 
 
 def test_missing_structure_is_reported():

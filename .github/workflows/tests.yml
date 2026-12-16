@@ -14,8 +14,6 @@ jobs:
         with:
           python-version: ${{ matrix.python }}
       - run: sudo apt-get update && sudo apt-get install -y libpcsclite-dev swig
-      - run: |
-          git clone https://github.com/osmocom/pysim.git ../pysim
-          git -C ../pysim checkout --detach eefd288693c4f64a9804105214192306e2fe64fb
-          python -m pip install -e ../pysim -e '.[test]'
+      - run: sh scripts/setup.sh
+      - run: simpylify --check-dependencies
       - run: python -m pytest
