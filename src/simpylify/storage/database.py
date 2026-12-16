@@ -313,7 +313,7 @@ class Database:
         return session
 
     def store_category(self, session, category, rows, errors=()):
-        """Atomically store extractor rows; errors make the result partial.
+        """Atomically store extractor rows and errors and finalize the result.
 
         On failure nothing is stored for the category, the result is marked
         failed when possible, and StorageError is raised.
@@ -336,7 +336,7 @@ class Database:
                 for position, message in enumerate(errors):
                     db.execute("INSERT INTO extraction_errors (result_id, position, message) "
                                "VALUES (?, ?, ?)", (result_id, position, str(message)))
-                status = "partial" if errors else "complete"
+                status = ("partial" if count else "failed") if errors else "complete"
                 self._finish_result(db, result_id, status, count, len(errors))
         except StorageError as exc:
             try:

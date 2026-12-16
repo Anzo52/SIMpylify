@@ -206,6 +206,28 @@ def test_partial_results_keep_rows_and_errors(path):
 
 
 @pytest.mark.parametrize("category", schema.CATEGORIES)
+def test_error_only_results_are_failed_and_preserve_errors(path, category):
+    with open_database(path) as db:
+        session = db.begin_session(ICCID, "iccid", [category])
+        assert db.store_category(session, category, iter(()), iter(["error"])) == "failed"
+        result = session.results[category]
+        stored = db.category_results(session.id)[0]
+        assert (stored["status"], stored["record_count"], stored["error_count"]) == ("failed", 0, 1)
+        assert db.rows(result) == []
+        assert db.errors(result) == ["error"]
+        assert db.finish_session(session) == "failed"
+        assert db.sessions()[0]["status"] == "failed"
+
+
+def test_error_only_and_complete_categories_make_partial_session(path):
+    with open_database(path) as db:
+        session = db.begin_session(ICCID, "iccid", ["contacts", "sms"])
+        assert db.store_category(session, "contacts", [], ["error"]) == "failed"
+        assert db.store_category(session, "sms", []) == "complete"
+        assert db.finish_session(session) == "partial"
+
+
+@pytest.mark.parametrize("category", schema.CATEGORIES)
 def test_result_finalization_validates_counts_and_status(path, category):
     with open_database(path) as db:
         session = db.begin_session(ICCID, "iccid", [category])
