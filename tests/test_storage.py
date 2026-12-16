@@ -291,6 +291,39 @@ def test_failed_store_rolls_back_and_preserves_history(path, bad_row):
         assert db.rows(first.results["contacts"])[0]["name"] == "kept"
 
 
+@pytest.mark.parametrize("failure", ["rows", "errors", "binding", "error_text"])
+def test_unexpected_store_failures_are_reported_and_marked_failed(path, failure):
+    def broken(values):
+        yield from values
+        raise RuntimeError("sensitive exception text")
+
+    class BrokenText:
+        def __str__(self):
+            raise RuntimeError("sensitive exception text")
+
+    with open_database(path) as db:
+        session = db.begin_session(ICCID, "iccid", ["contacts"])
+        rows = [contact(1)]
+        errors = []
+        if failure == "rows":
+            rows = broken(rows)
+        elif failure == "errors":
+            errors = broken(["error"])
+        elif failure == "binding":
+            rows.append(contact(2**63))
+        else:
+            errors = [BrokenText()]
+
+        with pytest.raises(StorageError) as caught:
+            db.store_category(session, "contacts", rows, errors)
+        assert "sensitive" not in str(caught.value)
+        result = session.results["contacts"]
+        assert db.rows(result) == []
+        assert db.errors(result) == []
+        assert db.category_results(session.id)[0]["status"] == "failed"
+        assert db.finish_session(session) == "failed"
+
+
 def test_duplicates_and_changes_to_finished_results_are_rejected(path):
     with open_database(path) as db:
         session = db.begin_session(ICCID, "iccid", ["contacts", "sms"])
