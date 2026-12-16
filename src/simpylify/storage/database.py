@@ -37,6 +37,7 @@ class Session:
     uuid: str
     card_id: int
     results: dict = field(default_factory=dict)
+    _database_identity: tuple | None = field(default=None, repr=False, compare=False)
 
 
 def _now():
@@ -168,6 +169,8 @@ def open_database(path, *, readonly=False, timeout=DEFAULT_TIMEOUT):
         connection = sqlite3.connect(target, timeout=timeout, isolation_level=None, uri=uri)
         # SQLite opens the path itself; verify it was not replaced meanwhile.
         _check_file(path, fd, readonly=readonly)
+        info = os.fstat(fd)
+        database_identity = (info.st_dev, info.st_ino)
     except BaseException as exc:
         if connection is not None:
             connection.close()
@@ -178,7 +181,7 @@ def open_database(path, *, readonly=False, timeout=DEFAULT_TIMEOUT):
         raise
     finally:
         os.close(fd)
-    database = Database(connection, path, readonly)
+    database = Database(connection, path, readonly, database_identity)
     try:
         database._prepare()
     except BaseException:
@@ -190,10 +193,11 @@ def open_database(path, *, readonly=False, timeout=DEFAULT_TIMEOUT):
 class Database:
     """A SIMpylify database connection. Use open_database() to construct."""
 
-    def __init__(self, connection, path, readonly):
+    def __init__(self, connection, path, readonly, database_identity):
         self.connection = connection
         self.path = path
         self.readonly = readonly
+        self._database_identity = database_identity
 
     def __enter__(self):
         return self
@@ -301,7 +305,8 @@ class Database:
                        (identity_kind, identity, now))
             card_id = db.execute("SELECT id FROM cards WHERE identity_kind = ? AND identity = ?",
                                  (identity_kind, identity)).fetchone()[0]
-            session = Session(None, uuid.uuid4().hex, card_id)
+            session = Session(None, uuid.uuid4().hex, card_id,
+                              _database_identity=self._database_identity)
             session.id = db.execute(
                 "INSERT INTO sessions (uuid, card_id, status, started_at, simpylify_version, "
                 "pysim_revision, config) VALUES (?, ?, 'pending', ?, ?, ?, ?)",
@@ -312,6 +317,16 @@ class Database:
                     (session.id, category)).lastrowid
         return session
 
+    def _check_session(self, db, session, category=None):
+        if (session._database_identity != self._database_identity or
+                not db.execute("SELECT 1 FROM sessions WHERE id = ? AND uuid = ? AND card_id = ?",
+                               (session.id, session.uuid, session.card_id)).fetchone()):
+            raise StorageError("Session does not belong to this database")
+        if category is not None and not db.execute(
+                "SELECT 1 FROM category_results WHERE id = ? AND session_id = ? AND category = ?",
+                (session.results[category], session.id, category)).fetchone():
+            raise StorageError("Category result does not belong to this session")
+
     def store_category(self, session, category, rows, errors=()):
         """Atomically store extractor rows and errors and finalize the result.
 
@@ -319,13 +334,14 @@ class Database:
         failed when possible, and StorageError is raised.
         """
         table, columns, _ = schema.CATEGORIES[category]
-        result_id = session.results[category]
         names = [name for name, _ in columns]
         insert = (f"INSERT INTO {table} (result_id, position, {', '.join(names)}) "
                   f"VALUES (?, ?, {', '.join('?' * len(names))})")
         try:
             errors = list(errors)
             with self.transaction() as db:
+                self._check_session(db, session, category)
+                result_id = session.results[category]
                 count = 0
                 for position, row in enumerate(rows):
                     if set(row) - set(names):
@@ -351,6 +367,7 @@ class Database:
     def fail_category(self, session, category, failure):
         """Mark a pending category failed with a payload-free reason."""
         with self.transaction() as db:
+            self._check_session(db, session, category)
             db.execute("UPDATE category_results SET status = 'failed', completed_at = ?, "
                        "record_count = 0, error_count = 0, failure = ? WHERE id = ? AND status = 'pending'",
                        (_now(), str(failure), session.results[category]))
@@ -368,6 +385,7 @@ class Database:
         """Fail unfinished categories and record the overall session status."""
         now = _now()
         with self.transaction() as db:
+            self._check_session(db, session)
             db.execute("UPDATE category_results SET status = 'failed', completed_at = ?, "
                        "record_count = 0, error_count = 0, failure = 'not completed' "
                        "WHERE session_id = ? AND status = 'pending'", (now, session.id))

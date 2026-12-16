@@ -12,6 +12,7 @@ All notable changes to this project are documented here. Versions follow
 - Roadmap, status, architecture, and agent guidance documentation.
 
 ### Changed
+- Session handles are rejected when used with a different SQLite database.
 - Writable SQLite opens reject database files with group or other permissions.
 - All newly created database parent directories are verified owner-only.
 - Contact and SMS storage requires non-null source files and record numbers.

@@ -3,6 +3,7 @@
 import json
 import os
 from pathlib import Path
+import shutil
 import sqlite3
 import subprocess
 import sys
@@ -193,6 +194,60 @@ def test_session_statuses_and_empty_category(path):
         failed = db.begin_session(ICCID, "iccid", ["sms"])
         assert db.finish_session(failed) == "failed"
         assert db.category_results(failed.id)[0]["failure"] == "not completed"
+
+
+@pytest.mark.parametrize("operation", ["store", "fail", "finish"])
+def test_foreign_session_cannot_change_colliding_ids(path, tmp_path, operation):
+    with open_database(path) as db, open_database(tmp_path / "other.db") as other:
+        local = db.begin_session(ICCID, "iccid", ["contacts"])
+        foreign = other.begin_session(OTHER_ICCID, "iccid", ["contacts"])
+        assert (local.id, local.card_id, local.results) == (
+            foreign.id, foreign.card_id, foreign.results)
+        with pytest.raises(StorageError, match="Session does not belong"):
+            if operation == "store":
+                db.store_category(foreign, "contacts", [contact(1)])
+            elif operation == "fail":
+                db.fail_category(foreign, "contacts", "failure")
+            else:
+                db.finish_session(foreign)
+        assert db.sessions()[0]["status"] == "pending"
+        assert db.category_results(local.id)[0]["status"] == "pending"
+        assert db.rows(local.results["contacts"]) == []
+        assert db.errors(local.results["contacts"]) == []
+
+
+def test_session_works_across_connections_to_same_database(path):
+    with open_database(path) as first, open_database(path) as second:
+        session = first.begin_session(ICCID, "iccid", ["contacts", "sms"])
+        assert second.store_category(session, "contacts", [contact(1)]) == "complete"
+        second.fail_category(session, "sms", "failure")
+        assert second.finish_session(session) == "partial"
+
+
+def test_session_cannot_modify_a_database_copy(path, tmp_path):
+    with open_database(path) as db:
+        session = db.begin_session(ICCID, "iccid", ["contacts"])
+    copy = tmp_path / "copy.db"
+    shutil.copyfile(path, copy)
+    copy.chmod(0o600)
+    with open_database(copy) as db:
+        with pytest.raises(StorageError, match="Session does not belong"):
+            db.finish_session(session)
+        assert db.sessions()[0]["status"] == "pending"
+        assert db.category_results(session.id)[0]["status"] == "pending"
+
+
+def test_category_result_must_belong_to_session(path):
+    with open_database(path) as db:
+        first = db.begin_session(ICCID, "iccid", ["contacts"])
+        second = db.begin_session(OTHER_ICCID, "iccid", ["contacts"])
+        first.results["contacts"] = second.results["contacts"]
+        with pytest.raises(StorageError, match="Category result does not belong"):
+            db.store_category(first, "contacts", [contact(1)])
+        with pytest.raises(StorageError, match="Category result does not belong"):
+            db.fail_category(first, "contacts", "failure")
+        assert db.category_results(second.id)[0]["status"] == "pending"
+        assert db.rows(second.results["contacts"]) == []
 
 
 def test_partial_results_keep_rows_and_errors(path):

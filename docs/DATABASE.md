@@ -93,6 +93,9 @@ stored but the extractor reported errors), `failed` (nothing stored).
 4. `finish_session` marks still-pending categories `failed` ("not completed")
    and records the session status.
 
+Session handles can be used by another connection to the same database file,
+but are rejected by other database files.
+
 Category-level transactions preserve successful categories when a later one
 fails, and avoid holding the write lock during slow card reads. Triggers
 enforce that rows can only be added to a pending result of the matching

@@ -225,6 +225,7 @@ extraction to SQLite is tracked in #7. Newly created database parent directories
 are verified owner-only. See [DATABASE.md](docs/DATABASE.md) for the schema,
 transaction rules, and security limits (databases are not encrypted).
 Writable opens reject database files with group or other permissions.
+Session handles cannot be used with a different database file.
 
 ## Extracted files and CSV columns
 
