@@ -94,7 +94,10 @@ stored but the extractor reported errors), `failed` (nothing stored).
    one `BEGIN IMMEDIATE` transaction. Any failure (unexpected field, wrong
    type, invalid hex/JSON, constraint, disk full, lock timeout) rolls back
    every row for that category; the result is then marked `failed` when
-   possible.
+   possible. If that follow-up write also fails, `StorageError` reports that
+   the result may still be pending. Once the database is writable, check the
+   result and retry `fail_category` for a pending result, or use
+   `finish_session` to fail all unfinished categories.
 4. `finish_session` marks still-pending categories `failed` ("not completed")
    and records the session status.
 

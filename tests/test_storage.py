@@ -355,6 +355,41 @@ def test_failed_store_rolls_back_and_preserves_history(path, bad_row):
         assert db.rows(first.results["contacts"])[0]["name"] == "kept"
 
 
+def test_failed_status_write_is_reported_and_can_be_retried(path):
+    with open_database(path) as db:
+        session = db.begin_session(ICCID, "iccid", ["contacts"])
+        db.connection.set_authorizer(
+            lambda action, table, column, database, trigger:
+            sqlite3.SQLITE_DENY if action == sqlite3.SQLITE_UPDATE and
+            table == "category_results" else sqlite3.SQLITE_OK)
+        try:
+            with pytest.raises(StorageError, match="could not record category failure.*pending") as caught:
+                db.store_category(session, "contacts",
+                                  [contact(1, name="private value"), {"unexpected": "field"}])
+        finally:
+            db.connection.set_authorizer(None)
+        assert "private" not in str(caught.value)
+        assert db.rows(session.results["contacts"]) == []
+        assert db.category_results(session.id)[0]["status"] == "pending"
+        db.fail_category(session, "contacts", "storage failed")
+        assert db.category_results(session.id)[0]["status"] == "failed"
+
+
+def test_locked_category_failure_is_reported_and_can_be_retried(path):
+    with open_database(path) as first, open_database(path, timeout=0) as second:
+        session = second.begin_session(ICCID, "iccid", ["contacts"])
+        first.connection.execute("BEGIN IMMEDIATE")
+        try:
+            with pytest.raises(StorageError, match="locked.*could not record category failure.*pending"):
+                second.store_category(session, "contacts", [contact(1)])
+        finally:
+            first.connection.execute("ROLLBACK")
+        assert second.rows(session.results["contacts"]) == []
+        assert second.category_results(session.id)[0]["status"] == "pending"
+        second.fail_category(session, "contacts", "storage failed")
+        assert second.category_results(session.id)[0]["status"] == "failed"
+
+
 @pytest.mark.parametrize("failure", ["rows", "errors", "binding", "error_text"])
 def test_unexpected_store_failures_are_reported_and_marked_failed(path, failure):
     def broken(values):

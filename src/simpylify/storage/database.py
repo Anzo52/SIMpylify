@@ -369,7 +369,8 @@ class Database:
         """Atomically store extractor rows and errors and finalize the result.
 
         On failure nothing is stored for the category, the result is marked
-        failed when possible, and StorageError is raised.
+        failed when possible, and StorageError is raised. If recording the
+        failure also fails, the error reports that the result may still be pending.
         """
         table, columns, _ = schema.CATEGORIES[category]
         names = [name for name, _ in columns]
@@ -396,7 +397,11 @@ class Database:
             try:
                 self.fail_category(session, category, "storage failed")
             except StorageError:
-                pass
+                original = (str(exc) if isinstance(exc, StorageError) else
+                            f"Database operation failed ({type(exc).__name__})")
+                raise StorageError(
+                    f"{original}; could not record category failure; result may still be pending"
+                ) from None
             if isinstance(exc, StorageError):
                 raise
             raise StorageError(f"Database operation failed ({type(exc).__name__})") from None

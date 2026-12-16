@@ -227,6 +227,8 @@ transaction rules, and security limits (databases are not encrypted).
 Writable opens reject database files with group or other permissions.
 Migration history is append-only and checked against the schema version on open.
 Session handles cannot be used with a different database file.
+If recording a failed category also fails, the storage error warns that its
+result may still be pending; see [DATABASE.md](docs/DATABASE.md) for recovery.
 JSON storage rejects non-finite numbers.
 
 ## Extracted files and CSV columns
