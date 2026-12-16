@@ -35,8 +35,8 @@ attempt; subsequent runs reject it and require inspection and a new directory.
 - SMS: alphanumeric addresses, shift tables, compressed text, SMSC address,
   concatenation metadata unsupported (#14).
 - Explicit `--file-path` values that are also profile paths are read twice (#16).
-- `--card-id` spreadsheet-prefix restriction is applied regardless of output
-  format (to be revisited with #7).
+- `--card-id` spreadsheet-prefix restriction applies only to spreadsheet-safe
+  output, not `--raw-csv` (to be revisited with #7).
 - PyPI publication blocked by pySim distribution (#18).
 - CI does not test Python 3.13+ or the upstream pySim head (#18, #19).
 
