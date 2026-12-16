@@ -1,12 +1,53 @@
 """Command-line entry point."""
 
 import argparse
+from collections import Counter
 import logging
 from pathlib import Path
+import re
 
-from .card import CardError, open_card
-from .exporters.csv import CSVSchemaError, contains_card_id, validate_csv, write_csv
+from .card import CardError, check_dependencies, open_card
+from .exporters.csv import (CSVSchemaError, contains_card_id, sanitize_spreadsheet_value,
+                            validate_csv, write_csv)
 from .extractors import contacts, multimedia, sms, inventory, files
+
+
+def status_counts(rows):
+    """Count explicitly reported non-success status words per row."""
+    counts = Counter()
+    for row in rows:
+        statuses = set()
+        for field in ("select_status", "read_status"):
+            value = row.get(field)
+            if isinstance(value, str) and re.fullmatch(r"[0-9a-fA-F]{4}", value):
+                statuses.add(value.lower())
+        error = row.get("decoding_error")
+        if isinstance(error, str):
+            statuses.update(match.lower() for match in
+                            re.findall(r"\bSW=([0-9a-fA-F]{4})\b", error, re.IGNORECASE))
+        statuses.discard("9000")
+        counts.update(statuses)
+    return counts
+
+
+def error_row_counts(rows):
+    """Group rows with decoding errors without disclosing their contents."""
+    counts = Counter()
+    for row in rows:
+        error = row.get("decoding_error")
+        if not isinstance(error, str) or not error:
+            continue
+        statuses = status_counts([row])
+        if statuses.keys() & {"6982", "6983"}:
+            kind = "access denied"
+        elif statuses.keys() & {"6a82", "9404"}:
+            kind = "file not found"
+        elif error.startswith("decode failed ("):
+            kind = "decode failed"
+        else:
+            kind = "other"
+        counts[kind] += 1
+    return counts
 
 
 def parser():
@@ -27,6 +68,15 @@ def parser():
                         help="also export an explicit MF/ or application path; repeatable (implies --files)")
     result.add_argument("--card-id", metavar="LABEL",
                         help="use a user-supplied card label instead of reading ICCID")
+    csv_mode = result.add_mutually_exclusive_group()
+    csv_mode.add_argument("--spreadsheet-safe", action="store_true", dest="spreadsheet_safe", default=True,
+                          help="prefix potentially formula-like text (default)")
+    csv_mode.add_argument("--raw-csv", action="store_false", dest="spreadsheet_safe",
+                          help="preserve raw text; unsafe to open in spreadsheets")
+    result.add_argument("--dry-run", action="store_true",
+                        help="validate existing CSVs and show selected outputs without accessing a card")
+    result.add_argument("--check-dependencies", action="store_true",
+                        help="check required pySim and PC/SC entry points without accessing a card")
     result.add_argument("--verbose", action="store_true", help="show diagnostic details")
     return result
 
@@ -34,7 +84,7 @@ def parser():
 def main(argv=None):
     """Extract selected categories and return 0 on success, 1 on any failure.
 
-    No category flags select all modes. Existing schemas are checked before
+    No category flags select all modes. Existing exports are checked before
     opening the reader; each category already containing the card ID is skipped.
     Individual category failures do not stop later categories. Logs contain
     counts/types rather than extracted payloads or card identifiers.
@@ -43,6 +93,9 @@ def main(argv=None):
     args = parser().parse_args(argv)
     if args.card_id is not None and not args.card_id.strip():
         parser().error("--card-id must not be empty")
+    if (args.spreadsheet_safe and args.card_id is not None and
+            sanitize_spreadsheet_value(args.card_id) != args.card_id):
+        parser().error("--card-id cannot start with a spreadsheet formula prefix in spreadsheet-safe mode")
     if args.file_path:
         args.files = True
     logging.basicConfig(level=logging.DEBUG if args.verbose else logging.WARNING,
@@ -53,7 +106,10 @@ def main(argv=None):
     selected = {name: module for name, module in modules.items()
                 if args.all or getattr(args, name) or not filtered}
     try:
-        args.output.mkdir(parents=True, exist_ok=True)
+        if args.check_dependencies:
+            check_dependencies()
+            print("Required pySim and PC/SC entry points are present; revision and full compatibility are not verified")
+            return 0
         for name, module in selected.items():
             try:
                 validate_csv(args.output / (name + ".csv"), ("card_id", *module.COLUMNS))
@@ -61,6 +117,12 @@ def main(argv=None):
                 logging.error("%s.csv: %s; use a new output directory or archive the old file",
                               name, exc)
                 return 1
+        if args.dry_run:
+            for name in selected:
+                print(f"{name}: planned -> {args.output / (name + '.csv')}")
+            print("Dry run: no card access or export performed")
+            return 0
+        args.output.mkdir(parents=True, exist_ok=True)
         total_errors = 0
         with open_card(args.reader) as card:
             card_id = args.card_id if args.card_id is not None else card.card_id()
@@ -75,8 +137,17 @@ def main(argv=None):
                     else:
                         rows, errors = module.extract(card)
                     write_csv(output, ("card_id", *module.COLUMNS),
-                              ({"card_id": card_id, **row} for row in rows))
+                              ({"card_id": card_id, **row} for row in rows),
+                              spreadsheet_safe=args.spreadsheet_safe)
                     print(f"{name}: {len(rows)} records, {len(errors)} errors -> {output}")
+                    statuses = status_counts(rows)
+                    if statuses:
+                        summary = ", ".join(f"{status}={count}" for status, count in sorted(statuses.items()))
+                        print(f"{name}: status rows: {summary}")
+                    error_rows = error_row_counts(rows)
+                    if error_rows:
+                        summary = ", ".join(f"{kind}={count}" for kind, count in sorted(error_rows.items()))
+                        print(f"{name}: error rows: {summary}")
                     if errors:
                         logging.warning("%s: %d extraction errors; record details are in the CSV where available",
                                         name, len(errors))
@@ -94,6 +165,7 @@ def main(argv=None):
         if (message == "No PC/SC readers found" or
                 message == "Unsupported card profile" or
                 message == "Install pyscard and Osmocom pySim and its dependencies" or
+                message == "Installed Osmocom pySim is incompatible: required entry points are missing" or
                 message == "Unable to read a valid ICCID; use --card-id to supply a label" or
                 message.startswith("Reader index ") and " is out of range (found " in message):
             logging.error("%s", message)

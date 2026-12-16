@@ -19,9 +19,8 @@ and installation steps documented in the README.
 ```sh
 python3 -m venv .venv
 . .venv/bin/activate
-git clone https://github.com/osmocom/pysim.git ../pysim
-git -C ../pysim checkout --detach eefd288693c4f64a9804105214192306e2fe64fb
-python -m pip install -e ../pysim -e '.[test]'
+sh scripts/setup.sh
+simpylify --check-dependencies
 pytest
 ```
 
@@ -34,6 +33,8 @@ uncommitted work. Verify and preserve local changes before switching revisions.
 - Preserve sensitive-data handling: no payload-bearing logs or exceptions,
   owner-only (`0600`) exports where applicable, and clear limits for user
   supplied card IDs.
+- Preserve default CSV spreadsheet-formula mitigation and reject incompatible,
+  malformed, or unterminated existing exports rather than modifying them.
 - Use the existing `(rows, errors)` extractor pattern and the tested synthetic
   transport fixtures for hardware-independent behavior.
 - Add focused pytest coverage for behavioral changes and retain current CSV
