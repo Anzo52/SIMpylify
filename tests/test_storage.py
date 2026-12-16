@@ -395,3 +395,58 @@ def test_extractor_rows_are_stored_without_extractor_changes(path):
     assert stored[0]["raw_record"] == bytes.fromhex("53" + "ff" * 13)
     assert (stored[0]["name"], stored[0]["telephone_number"]) == ("Synthetic", "1")
     assert stored[1]["raw_record"] == b"" and stored[1]["decoding_error"]
+
+
+def test_history_rows_cannot_be_deleted_or_edited(path):
+    with open_database(path) as db:
+        session = db.begin_session(ICCID, "iccid", ["sms", "contacts"])
+        db.store_category(session, "sms", [dict(source_file="s", record_number=1)], ["e1"])
+        db.finish_session(session)
+        conn = db.connection
+        for statement in ("DELETE FROM sms", "DELETE FROM extraction_errors",
+                          "UPDATE extraction_errors SET message = 'tampered'",
+                          "DELETE FROM category_results", "DELETE FROM sessions",
+                          "DELETE FROM cards", "UPDATE cards SET identity = 'other'"):
+            with pytest.raises(sqlite3.IntegrityError):
+                conn.execute(statement)
+        assert len(db.rows(session.results["sms"])) == 1
+        assert db.errors(session.results["sms"]) == ["e1"]
+
+
+def test_schema_check_includes_sqlite_like_names(path):
+    open_database(path).close()
+    connection = sqlite3.connect(path)
+    connection.execute("CREATE TRIGGER sqliteevil AFTER INSERT ON contacts "
+                       "BEGIN DELETE FROM contacts WHERE id = NEW.id; END")
+    connection.close()
+    assert "does not match" in unchanged(path)
+
+
+def test_foreign_wal_database_keeps_journal_mode(tmp_path):
+    path = tmp_path / "wal.db"
+    connection = sqlite3.connect(path)
+    connection.execute("PRAGMA journal_mode = WAL")
+    connection.execute("CREATE TABLE other (x)")
+    connection.close()
+    with pytest.raises(StorageError, match="not a SIMpylify database"):
+        open_database(path)
+    connection = sqlite3.connect(path)
+    assert connection.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
+    connection.close()
+
+
+def test_path_replaced_while_sqlite_opens_is_rejected(path, tmp_path, monkeypatch):
+    target = tmp_path / "target.db"
+    target.write_bytes(b"")
+    real_connect = sqlite3.connect
+
+    def swapping_connect(*args, **kwargs):
+        path.unlink()
+        path.symlink_to(target)
+        return real_connect(*args, **kwargs)
+
+    path.parent.mkdir()
+    monkeypatch.setattr(storage_db.sqlite3, "connect", swapping_connect)
+    with pytest.raises(StorageError, match="changed"):
+        open_database(path)
+    assert target.read_bytes() == b""
