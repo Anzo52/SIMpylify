@@ -1,11 +1,13 @@
 # Architecture
 
 ```
-cli.py ──> card.py (only pySim/pyscard interface, read-only)
+cli.py ──> card.py (pySim runtime and pyscard reader interface, read-only)
    │          └─ PySimCard: records(), objects(), files(), file_data(), select_path()
    ├─> extractors/{contacts,sms,multimedia,inventory,files}.py
    │          extract(card[, paths]) -> (rows: list[dict], errors: list[str])
    │          COLUMNS: output schema (excluding card_id)
+   │          files.py ──> pySim.filesystem
+   │          sms.py ──> pySim.sms
    └─> exporters/csv.py, exporters/provenance.py
               atomic CSV staging/commit, JSON attempt state, directory lock
 ```
