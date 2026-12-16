@@ -12,6 +12,7 @@ All notable changes to this project are documented here. Versions follow
 - Roadmap, status, architecture, and agent guidance documentation.
 
 ### Changed
+- Writable SQLite opens reject database files with group or other permissions.
 - Contact and SMS storage requires non-null source files and record numbers.
 - `.gitignore` now excludes databases, journals, `sim-export/`, partial CSVs
   and provenance files.

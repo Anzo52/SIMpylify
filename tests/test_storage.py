@@ -62,6 +62,23 @@ def test_new_database_is_initialized_owner_only(path):
     assert not Path(str(path) + "-journal").exists()
 
 
+@pytest.mark.parametrize("mode", [0o604, 0o620, 0o640, 0o601, 0o666])
+def test_insecure_existing_database_is_rejected_for_writes(path, mode):
+    with open_database(path) as db:
+        db.finish_session(db.begin_session(ICCID, "iccid", ["sms"]))
+    path.chmod(mode)
+    original = path.read_bytes()
+    with pytest.raises(StorageError, match="owner-only permissions"):
+        open_database(path)
+    assert path.read_bytes() == original
+    assert path.stat().st_mode & 0o777 == mode
+    with open_database(path, readonly=True) as db:
+        assert db.sessions()[0]["status"] == "failed"
+    path.chmod(0o600)
+    with open_database(path) as db:
+        assert db.sessions()[0]["status"] == "failed"
+
+
 def test_foreign_keys_and_strict_types_are_enforced(path):
     with open_database(path) as db:
         with pytest.raises(sqlite3.IntegrityError):
@@ -387,9 +404,11 @@ def test_unrelated_databases_are_rejected_unchanged(tmp_path, readonly):
         connection = sqlite3.connect(path)
         connection.execute(statement)
         connection.close()
+        path.chmod(0o600)
         assert "not a SIMpylify database" in unchanged(path, readonly)
     garbage = tmp_path / "garbage.db"
     garbage.write_bytes(b"not a database" * 100)
+    garbage.chmod(0o600)
     assert "not a SQLite database" in unchanged(garbage, readonly)
 
 
@@ -574,6 +593,7 @@ def test_foreign_wal_database_keeps_journal_mode(tmp_path):
     connection.execute("PRAGMA journal_mode = WAL")
     connection.execute("CREATE TABLE other (x)")
     connection.close()
+    path.chmod(0o600)
     with pytest.raises(StorageError, match="not a SIMpylify database"):
         open_database(path)
     connection = sqlite3.connect(path)
