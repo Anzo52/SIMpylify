@@ -27,6 +27,7 @@ Each item is a focused issue and pull request; no monolithic rewrite.
 - Multiple cards and extraction sessions are supported; completed history
   survives later failed extractions.
 - Raw binary data is stored as BLOB and round-trips exactly.
+- SQLite database and all sidecar files have owner-only (`0600`) permissions.
 - Extraction status and provenance are queryable without a card.
 - CSV exports can be generated from the database without a reader.
 - Existing CSV exports have a documented, non-destructive migration path.

@@ -28,3 +28,5 @@ SQLite becomes the authoritative store (`storage/` package, #6/#7) and CSV
 becomes an export generated from the database (#10). Extractors remain
 unchanged by the persistence migration; a mapping layer converts row values to
 typed database columns. See `docs/ROADMAP.md`.
+The database and all SQLite sidecar files must have owner-only (`0600`)
+permissions.
