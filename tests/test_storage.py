@@ -737,6 +737,33 @@ def test_foreign_wal_database_keeps_journal_mode(tmp_path):
     connection.close()
 
 
+@pytest.mark.parametrize("foreign", [True, False])
+def test_hot_journal_is_rejected_without_recovery(tmp_path, foreign):
+    path = tmp_path / "hot.db"
+    if foreign:
+        connection = sqlite3.connect(path)
+        connection.execute("CREATE TABLE other (x)")
+        connection.close()
+        path.chmod(0o600)
+    else:
+        open_database(path).close()
+    script = ("import os, sqlite3\n"
+              f"c = sqlite3.connect({str(path)!r}, isolation_level=None)\n"
+              "c.execute('PRAGMA cache_size = 10')\n"
+              "c.execute('BEGIN IMMEDIATE')\n"
+              "c.execute('CREATE TABLE scratch (x)')\n"
+              "c.executemany('INSERT INTO scratch VALUES (?)', [('x' * 4000,)] * 200)\n"
+              "os._exit(0)\n")
+    subprocess.run([sys.executable, "-c", script], check=True)
+    journal = Path(str(path) + "-journal")
+    original, journal_original = path.read_bytes(), journal.read_bytes()
+    assert journal_original[:8] == bytes.fromhex("d9d505f920a163d7")
+    with pytest.raises(StorageError):
+        open_database(path)
+    assert path.read_bytes() == original
+    assert journal.read_bytes() == journal_original
+
+
 def test_path_replaced_while_sqlite_opens_is_rejected(path, tmp_path, monkeypatch):
     target = tmp_path / "target.db"
     target.write_bytes(b"")
