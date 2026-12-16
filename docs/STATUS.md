@@ -23,16 +23,16 @@ with JSON provenance, directory lock, spreadsheet-safe CSV.
 
 ## Known gaps and issues
 
-- Persistence is CSV only; no multi-session history (#6, #7, #8).
-- Category-level skip by card ID prevents refreshes and re-extracts empty
-  categories (#8).
+- SQLite is the default persistence layer (#6, #7); database-backed offline
+  query/export and legacy CSV import are not yet available (#9, #10, #11).
+- The explicit `--output` CSV compatibility mode retains category-level skip
+  by card ID; database history policies are not yet available (#8).
 - Missing multimedia files are errors, unlike inventory/files modes (#12).
 - No USIM EF.PBR phonebook support (#13).
 - SMS: alphanumeric addresses, shift tables, compressed text, SMSC address,
   concatenation metadata unsupported (#14).
 - Explicit `--file-path` values that are also profile paths are read twice (#16).
-- `--card-id` spreadsheet-prefix restriction is applied regardless of output
-  format (to be revisited with #7).
+- SQLite is required to be version 3.37 or newer for STRICT tables.
 - PyPI publication blocked by pySim distribution (#18).
 - CI does not test Python 3.13+ or the upstream pySim head (#18, #19).
 

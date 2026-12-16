@@ -12,6 +12,7 @@ from .exporters.csv import (CSVSchemaError, commit_csv, contains_card_id, saniti
 from .exporters.provenance import (ExportStateError, begin_attempt, output_lock,
                                    pysim_revision, read_state, save_state)
 from .extractors import contacts, multimedia, sms, inventory, files
+from .storage import StorageError, open_database
 
 
 def status_counts(rows):
@@ -54,10 +55,14 @@ def error_row_counts(rows):
 
 def parser():
     """Build CLI options for full or explicitly filtered extraction."""
-    result = argparse.ArgumentParser(description="Append accessible SIM records to CSV (all modes by default)")
+    result = argparse.ArgumentParser(
+        description="Extract accessible SIM records into SQLite (all modes by default)")
     result.add_argument("--reader", type=int, default=0, help="PC/SC reader index (default: 0)")
-    result.add_argument("--output", type=Path, default=Path("./sim-export"),
-                        help="output directory (default: ./sim-export)")
+    persistence = result.add_mutually_exclusive_group()
+    persistence.add_argument("--database", type=Path,
+                             help="SQLite database (default: ./sim-export/simpylify.db)")
+    persistence.add_argument("--output", type=Path,
+                             help="legacy direct-CSV output directory (compatibility mode)")
     for name in ("contacts", "multimedia", "sms"):
         result.add_argument("--" + name, action="store_true", help=f"extract {name}")
     result.add_argument("--inventory", action="store_true",
@@ -71,12 +76,12 @@ def parser():
     result.add_argument("--card-id", metavar="LABEL",
                         help="use a user-supplied card label instead of reading ICCID")
     csv_mode = result.add_mutually_exclusive_group()
-    csv_mode.add_argument("--spreadsheet-safe", action="store_true", dest="spreadsheet_safe", default=True,
-                          help="prefix potentially formula-like text (default)")
+    csv_mode.add_argument("--spreadsheet-safe", action="store_true", dest="spreadsheet_safe", default=None,
+                          help="CSV only: prefix formula-like text (default with --output)")
     csv_mode.add_argument("--raw-csv", action="store_false", dest="spreadsheet_safe",
                           help="preserve raw text; unsafe to open in spreadsheets")
     result.add_argument("--dry-run", action="store_true",
-                        help="validate existing CSVs and show selected outputs without accessing a card")
+                        help="validate the database, or legacy CSVs with --output, without card access")
     result.add_argument("--check-dependencies", action="store_true",
                         help="check required pySim and PC/SC entry points without accessing a card")
     result.add_argument("--verbose", action="store_true", help="show diagnostic details")
@@ -156,11 +161,71 @@ def extract_selected(args, selected, states):
     return 1 if total_errors else 0
 
 
+def extract_to_database(args, selected):
+    """Extract one historical session, committing each category independently."""
+    total_errors = 0
+    with open_database(args.database) as database:
+        with open_card(args.reader) as card:
+            revision = pysim_revision()
+            identity = args.card_id if args.card_id is not None else card.card_id()
+            session = database.begin_session(
+                identity, "label" if args.card_id is not None else "iccid", list(selected),
+                config={"reader": args.reader, "file_paths": list(args.file_path)},
+                pysim_revision=revision)
+            for name, module in selected.items():
+                try:
+                    if name == "files" and args.file_path:
+                        rows, errors = module.extract(card, paths=args.file_path)
+                    else:
+                        rows, errors = module.extract(card)
+                    status = database.store_category(session, name, rows, errors)
+                    count = len(rows)
+                    total_errors += len(errors)
+                    print(f"{name}: {count} records, {len(errors)} errors "
+                          f"(status: {status}) -> {args.database}")
+                    statuses = status_counts(rows)
+                    if statuses:
+                        summary = ", ".join(
+                            f"{status}={count}" for status, count in sorted(statuses.items()))
+                        print(f"{name}: status rows: {summary}")
+                    error_rows = error_row_counts(rows)
+                    if error_rows:
+                        summary = ", ".join(
+                            f"{kind}={count}" for kind, count in sorted(error_rows.items()))
+                        print(f"{name}: error rows: {summary}")
+                    if errors:
+                        logging.warning("%s: %d extraction errors; partial results saved",
+                                        name, len(errors))
+                except StorageError as exc:
+                    total_errors += 1
+                    logging.error("%s: %s", name, exc)
+                except Exception as exc:
+                    total_errors += 1
+                    try:
+                        database.fail_category(session, name, type(exc).__name__)
+                    except StorageError:
+                        pass
+                    logging.error("%s: extraction failed (%s)", name, type(exc).__name__)
+            try:
+                status = database.finish_session(session)
+                print(f"Session {session.uuid}: {status}")
+            except StorageError as exc:
+                total_errors += 1
+                logging.error("Unable to finalize extraction session: %s", exc)
+    return 1 if total_errors else 0
+
+
+def validate_database(path):
+    """Validate an existing database without creating or migrating it."""
+    with open_database(path, readonly=True):
+        pass
+
+
 def main(argv=None):
     """Extract selected categories and return 0 on success, 1 on any failure.
 
-    No category flags select all modes. Existing exports are checked before
-    opening the reader; each category already containing the card ID is skipped.
+    No category flags select all modes. SQLite is the default output; passing
+    --output explicitly preserves the legacy direct-to-CSV workflow.
     Individual category failures do not stop later categories. Logs contain
     counts/types rather than extracted payloads or card identifiers.
     Argparse handles invalid arguments by raising SystemExit with status 2.
@@ -168,7 +233,16 @@ def main(argv=None):
     args = parser().parse_args(argv)
     if args.card_id is not None and not args.card_id.strip():
         parser().error("--card-id must not be empty")
-    if (args.spreadsheet_safe and args.card_id is not None and
+    csv_mode = args.output is not None
+    if not csv_mode:
+        args.database = args.database or Path("./sim-export/simpylify.db")
+    elif args.database is not None:
+        parser().error("--database and --output cannot be used together")
+    if csv_mode and args.spreadsheet_safe is None:
+        args.spreadsheet_safe = True
+    if not csv_mode and args.spreadsheet_safe is not None:
+        parser().error("CSV safety options require --output")
+    if (csv_mode and args.spreadsheet_safe and args.card_id is not None and
             sanitize_spreadsheet_value(args.card_id) != args.card_id):
         parser().error("--card-id cannot start with a spreadsheet formula prefix in spreadsheet-safe mode")
     if args.file_path:
@@ -186,15 +260,23 @@ def main(argv=None):
             print("Required pySim and PC/SC entry points are present; revision and full compatibility are not verified")
             return 0
         if args.dry_run:
-            validate_outputs(args.output, selected)
-            for name in selected:
-                print(f"{name}: planned -> {args.output / (name + '.csv')}")
+            if csv_mode:
+                validate_outputs(args.output, selected)
+                for name in selected:
+                    print(f"{name}: planned -> {args.output / (name + '.csv')}")
+            else:
+                validate_database(args.database)
+                print(f"Database schema valid: {args.database}")
+                for name in selected:
+                    print(f"{name}: planned -> {args.database}")
             print("Dry run: no card access or export performed")
             return 0
+        if not csv_mode:
+            return extract_to_database(args, selected)
         args.output.mkdir(parents=True, exist_ok=True)
         with output_lock(args.output):
             return extract_selected(args, selected, validate_outputs(args.output, selected))
-    except (CSVSchemaError, ExportStateError) as exc:
+    except (CSVSchemaError, ExportStateError, StorageError) as exc:
         logging.error("%s", exc)
         return 1
     except CardError as exc:

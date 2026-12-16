@@ -1,0 +1,177 @@
+"""Hardware-free tests for SQLite-backed CLI extraction."""
+
+from contextlib import contextmanager
+import sqlite3
+from types import SimpleNamespace
+
+import pytest
+
+from simpylify import cli
+from simpylify.card import CardError
+from simpylify.extractors import contacts, files, inventory, multimedia, sms
+from simpylify.storage import open_database
+
+
+ICCID = "8900000000000000001"
+
+
+@contextmanager
+def opened(index):
+    yield SimpleNamespace(card_id=lambda: ICCID)
+
+
+def install_card(monkeypatch):
+    monkeypatch.setattr(cli, "open_card", opened)
+
+
+def test_selected_extraction_records_provenance_and_partial_results(tmp_path, monkeypatch, capsys):
+    install_card(monkeypatch)
+    monkeypatch.setattr(cli, "pysim_revision", lambda: "a" * 40)
+    monkeypatch.setattr(contacts, "extract", lambda card: (
+        [{"source_file": "MF/EF.ADN", "record_number": 1, "name": "=Exact text",
+          "telephone_number": "+123", "raw_record": "00ff"}], []))
+    monkeypatch.setattr(sms, "extract", lambda card: (
+        [{"source_file": "MF/EF.SMS", "record_number": 1, "body": "partial"}],
+        ["synthetic extraction error"]))
+    path = tmp_path / "cards.db"
+    assert cli.main(["--database", str(path), "--contacts", "--sms",
+                     "--file-path", "MF/6f99", "--reader", "3"]) == 1
+    with open_database(path, readonly=True) as db:
+        session = db.sessions()[0]
+        assert session["status"] == "partial"
+        assert session["pysim_revision"] == "a" * 40
+        assert session["config"] == '{"file_paths": ["MF/6f99"], "reader": 3}'
+        results = {r["category"]: r for r in db.category_results(session["id"])}
+        assert results["contacts"]["status"] == "complete"
+        assert results["contacts"]["record_count"] == 1
+        assert results["sms"]["status"] == "partial"
+        assert db.rows(results["contacts"]["id"])[0]["name"] == "=Exact text"
+        assert db.rows(results["contacts"]["id"])[0]["raw_record"] == b"\x00\xff"
+        assert db.errors(results["sms"]["id"]) == ["synthetic extraction error"]
+        assert {r["category"] for r in db.category_results(session["id"])} == {"contacts", "sms", "files"}
+    output = capsys.readouterr().out
+    assert ICCID not in output
+    assert "private" not in output
+    assert "Session" in output and "partial" in output
+
+
+def test_no_arguments_uses_default_database_and_all_modules(tmp_path, monkeypatch):
+    install_card(monkeypatch)
+    monkeypatch.chdir(tmp_path)
+    calls = []
+    for module in (contacts, multimedia, sms, inventory, files):
+        monkeypatch.setattr(module, "extract", lambda card, _module=module: (calls.append(_module) or [], []))
+    assert cli.main([]) == 0
+    assert calls == [contacts, multimedia, sms, inventory, files]
+    with open_database(tmp_path / "sim-export" / "simpylify.db", readonly=True) as db:
+        assert db.sessions()[0]["status"] == "complete"
+        assert len(db.category_results(db.sessions()[0]["id"])) == 5
+
+
+def test_manual_label_is_not_csv_sanitized_in_database(tmp_path, monkeypatch):
+    install_card(monkeypatch)
+    monkeypatch.setattr(contacts, "extract", lambda card: ([], []))
+    path = tmp_path / "labels.db"
+    assert cli.main(["--database", str(path), "--contacts", "--card-id", "=card-label"]) == 0
+    with open_database(path, readonly=True) as db:
+        assert db.cards()[0]["identity"] == "=card-label"
+        assert db.cards()[0]["identity_kind"] == "label"
+    with pytest.raises(SystemExit) as exc:
+        cli.main(["--raw-csv", "--contacts"])
+    assert exc.value.code == 2
+
+
+def test_legacy_csv_workflow_only_when_output_is_explicit(tmp_path, monkeypatch):
+    install_card(monkeypatch)
+    monkeypatch.setattr(contacts, "extract", lambda card: ([{"name": "=name"}], []))
+    out = tmp_path / "csv"
+    assert cli.main(["--output", str(out), "--contacts"]) == 0
+    assert (out / "contacts.csv").exists()
+    assert not (tmp_path / "sim-export" / "simpylify.db").exists()
+
+
+def test_dry_run_uses_readonly_database_and_fails_if_missing(tmp_path, monkeypatch, capsys):
+    def unexpected(index):
+        pytest.fail("dry-run must not access the reader")
+    monkeypatch.setattr(cli, "open_card", unexpected)
+    path = tmp_path / "existing.db"
+    with open_database(path) as db:
+        session = db.begin_session(ICCID, "iccid", ["contacts"])
+        db.store_category(session, "contacts", [])
+        db.finish_session(session)
+    before = path.read_bytes()
+    assert cli.main(["--dry-run", "--database", str(path), "--contacts"]) == 0
+    assert path.read_bytes() == before
+    output = capsys.readouterr().out
+    assert "Database schema valid" in output and "contacts: planned" in output
+    missing = tmp_path / "missing.db"
+    assert cli.main(["--dry-run", "--database", str(missing), "--contacts"]) == 1
+    assert not missing.exists()
+
+
+def test_dry_run_help_describes_both_modes(capsys):
+    with pytest.raises(SystemExit) as exc:
+        cli.main(["--help"])
+    assert exc.value.code == 0
+    help_text = capsys.readouterr().out
+    assert "validate the database" in help_text
+    assert "legacy CSVs with --output" in help_text
+
+
+def test_non_sim_database_is_rejected_without_card_access(tmp_path, monkeypatch):
+    def unexpected(index):
+        pytest.fail("invalid database must be rejected before card access")
+    monkeypatch.setattr(cli, "open_card", unexpected)
+    path = tmp_path / "foreign.db"
+    with sqlite3.connect(path) as connection:
+        connection.execute("CREATE TABLE unrelated (value TEXT)")
+    original = path.read_bytes()
+    assert cli.main(["--database", str(path), "--contacts"]) == 1
+    assert path.read_bytes() == original
+
+
+def test_database_failure_does_not_log_payload_or_identifier(tmp_path, monkeypatch, caplog):
+    install_card(monkeypatch)
+    monkeypatch.setattr(contacts, "extract", lambda card: ([{"unexpected": "secret payload"}], []))
+    with caplog.at_level("ERROR"):
+        assert cli.main(["--database", str(tmp_path / "failed.db"), "--contacts", "--verbose"]) == 1
+    assert "secret payload" not in caplog.text
+    assert ICCID not in caplog.text
+    with open_database(tmp_path / "failed.db", readonly=True) as db:
+        session = db.sessions()[0]
+        assert db.category_results(session["id"])[0]["status"] == "failed"
+        assert session["status"] == "failed"
+
+
+def test_extractor_exception_does_not_block_later_category(tmp_path, monkeypatch, caplog):
+    install_card(monkeypatch)
+
+    def broken(card):
+        raise RuntimeError("sensitive decoder detail")
+
+    monkeypatch.setattr(contacts, "extract", broken)
+    monkeypatch.setattr(sms, "extract", lambda card: (
+        [{"source_file": "MF/EF.SMS", "record_number": 1, "body": "stored"}], []))
+    path = tmp_path / "partial.db"
+    with caplog.at_level("ERROR"):
+        assert cli.main(["--database", str(path), "--contacts", "--sms", "--verbose"]) == 1
+    assert "sensitive decoder detail" not in caplog.text
+    with open_database(path, readonly=True) as db:
+        session = db.sessions()[0]
+        results = {r["category"]: r for r in db.category_results(session["id"])}
+        assert session["status"] == "partial"
+        assert results["contacts"]["status"] == "failed"
+        assert results["sms"]["status"] == "complete"
+        assert db.rows(results["sms"]["id"])[0]["body"] == "stored"
+
+
+def test_open_card_failure_does_not_create_session(tmp_path, monkeypatch):
+    @contextmanager
+    def failed(index):
+        raise CardError("private card error")
+        yield
+    monkeypatch.setattr(cli, "open_card", failed)
+    path = tmp_path / "failed-card.db"
+    assert cli.main(["--database", str(path), "--contacts"]) == 1
+    with open_database(path, readonly=True) as db:
+        assert db.sessions() == []

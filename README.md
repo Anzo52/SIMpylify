@@ -1,6 +1,6 @@
 # SIMpylify
 
-SIMpylify is a Python 3.11+ diagnostic and export tool that reads accessible legacy SIM files through PC/SC and exports records to CSV. It uses `pyscard` for PC/SC reader access and Osmocom's pySim APIs for card setup and SIM file operations. It is read-only, does not provide a PIN entry option, and is not an exhaustive SIM discovery tool.
+SIMpylify is a Python 3.11+ diagnostic and extraction tool that reads accessible SIM/USIM files through PC/SC and stores results in SQLite, with a legacy direct-to-CSV compatibility mode. It uses `pyscard` for PC/SC reader access and Osmocom's pySim APIs for card setup and SIM file operations. It is read-only, does not provide a PIN entry option, and is not an exhaustive SIM discovery tool.
 
 **Hardware validation:** Local Linux validation used an Alcor Micro AU9540 PC/SC reader. An earlier card/session completed contact and SMS extraction; multimedia selection returned `9404`. Later validation found 303 known paths and 164 successfully decoded generic data rows, while 71 files returned `6982` (security status not satisfied) and the multimedia directory returned `6a82` (file not found). Access depends on the card and session: earlier success does not guarantee a later read. All checks were read-only, and temporary payload exports were removed.
 
@@ -40,36 +40,48 @@ The card adapter uses `pySim.app.init_card` and `pySim.transport.pcsc.PcscSimLin
 
 ## Usage
 
-Run all extraction modes using reader `0` and the `./sim-export` directory:
+Run all extraction modes using reader `0`. Results are stored in
+`./sim-export/simpylify.db` by default:
 
 ```sh
 simpylify
+simpylify --database ./cards.db
+simpylify --database ./cards.db --contacts --sms
 ```
 
-This writes `contacts.csv`, `multimedia.csv`, `sms.csv`, `inventory.csv`, and
-`files.csv` for successfully completed categories. The directory is created
-if needed; each successful category gets a header even if it has no data rows.
-New rows are atomically appended to existing compatible exports.
-Every row has a `card_id` column containing the ICCID read from the card. Before
-extracting each selected category, SIMpylify checks that category's CSV: if any
-row already has the same card ID, it skips the entire category. Other categories
-without that ID still run, and a different card is appended normally. The check
-does not modify or remove duplicates already present. These exports contain
-sensitive identifiers and may contain personal data.
+Each run records a new historical session. The database supports multiple
+cards and repeated examinations; prior results are not overwritten. Successful
+categories are committed independently, including categories with zero rows.
+Partial category results and extraction errors are retained and marked. A later
+failure does not change completed results from an earlier session. Extraction
+history policies (skip/retry/snapshot) are being developed separately; until
+then, each invocation creates a new session.
 
-If extraction reports errors, the existing category CSV is unchanged and the
-attempt's partial rows, when serializable, are written to a separate
-`CATEGORY.partial-<random-id>.csv`. These files contain sensitive card data.
-Retry the category in the same directory; a successful attempt is committed
-to the category CSV without merging its earlier partial output. This is a
-category-level retry, not record-level resume. To refresh a successfully
-exported category or include additional `--file-path` values for a card already
-present, use a new `--output` directory. A header-only CSV contains no card ID,
-so a category that produced no rows will be attempted again.
-Failures before CSV publication are recorded as failed and can also be retried;
-they might not produce a partial CSV.
+The database stores raw card data as BLOB, text without CSV-specific escaping,
+and provenance including timestamps, SIMpylify version, best-available pySim
+revision, selected categories, reader index, and explicit file paths. It is
+**not encrypted** and contains sensitive card data. See
+[DATABASE.md](docs/DATABASE.md) and [THREAT_MODEL.md](docs/THREAT_MODEL.md).
 
-If the ICCID cannot be read, extraction stops without writing CSV rows. When
+**Existing direct-to-CSV workflow:** use `--output` explicitly to continue
+extracting directly to CSV while transitioning:
+
+```sh
+simpylify --output ./sim-export
+simpylify --output ./card-export --contacts --sms
+```
+
+In this compatibility mode, CSV append, card-ID category skipping, partial
+files, provenance, spreadsheet-safe output, and existing schemas work as
+before. This writes data directly from the card; it does not export stored
+database results. Database-backed CSV export and legacy CSV import are tracked
+in #10 and #11.
+
+The remaining CSV guidance below applies to this explicit `--output`
+compatibility mode. The database stores manual labels exactly and does not
+apply spreadsheet escaping.
+
+If the ICCID cannot be read, extraction stops before creating a session. When
 you know which card is inserted, you can instead supply a stable, nonempty
 label with `simpylify --card-id my-card`. Use a different label for each card;
 SIMpylify cannot verify a manually supplied label. Command-line arguments may be
@@ -108,10 +120,10 @@ execution is not a risk; raw CSV files can execute formulas when opened. Use a
 new output directory when changing modes for an already exported card:
 existing categories may be skipped, and older CSV rows are not converted.
 
-Select a different reader or output directory, or filter to specific modes:
+Select a different reader or database, or filter to specific modes:
 
 ```sh
-simpylify --reader 0 --output ./card-export --contacts --sms
+simpylify --reader 0 --database ./card-export.db --contacts --sms
 ```
 
 Supplying `--contacts`, `--multimedia`, `--sms`, `--inventory`, or `--files`
@@ -134,10 +146,11 @@ Use `simpylify --check-dependencies` to perform the same entry-point check
 without opening a card or creating output files. It exits nonzero when imports
 or required entry points are unavailable.
 
-Use `simpylify --dry-run` with any category and output options to validate
-existing selected CSVs and show the planned output paths. It does not create
+Use `simpylify --dry-run` to validate the existing SQLite schema read-only or,
+with `--output`, validate selected legacy CSV files. It does not create
 directories, connect to a reader, read a card, or test card access or output
-writability. Invalid existing exports produce a nonzero exit status.
+writability. Missing or invalid databases and invalid legacy exports produce a
+nonzero exit status.
 
 ### Known-path inventory and generic decoding
 
@@ -150,10 +163,11 @@ simpylify --inventory --files --output ./card-audit
 simpylify --file-path MF/DF.TELECOM/6f99 --output ./card-files
 ```
 
-`--inventory` writes `inventory.csv` with one row per path in pySim's detected
-profile, including known USIM/ISIM filesystem applications. It selects each
-available path and probes one byte of transparent files, the first record of
-record files, or the tag list of BER-TLV files. It exports no payload data.
+`--inventory` checks known profile paths, including known USIM/ISIM filesystem
+applications. In legacy CSV mode (`--output`) it writes `inventory.csv`; in
+SQLite mode it writes the `inventory` table. It selects each available path and
+probes one byte of transparent files, the first record of record files, or the
+tag list of BER-TLV files. It exports no payload data.
 Descendants of unavailable directories are marked `ancestor_unavailable`;
 applications without a filesystem are marked `no_filesystem`.
 
@@ -161,12 +175,13 @@ applications without a filesystem are marked `no_filesystem`.
 card_id,source_file,file_id,file_type,select_status,read_status,decoding_error
 ```
 
-`--files` writes `files.csv`, reading full accessible transparent files, records,
-and BER-TLV objects. Raw hex is preserved alongside pySim-decoded JSON; binary
-values inside the JSON are represented as hex strings. BER-TLV objects are
-decoded structurally into tag/value JSON, not interpreted as multimedia messages.
-If decoding fails, raw data is retained and the row reports the exception type,
-without logging potentially sensitive exception text.
+`--files` reads full accessible transparent files, records, and BER-TLV objects.
+In legacy CSV mode it writes `files.csv`; in SQLite mode rows go to the
+`file_data` table and raw data is stored as BLOB. Decoded JSON is retained.
+BER-TLV objects are decoded structurally into tag/value JSON, not interpreted
+as multimedia messages. If decoding fails, raw data is retained and the row
+reports the exception type, without logging potentially sensitive exception
+text.
 
 ```text
 card_id,source_file,file_id,file_type,record_number,tag,select_status,read_status,raw_data,decoded_data,decoding_error
@@ -217,13 +232,14 @@ for error in errors:
     print(error)
 ```
 
-### SQLite storage (in development)
+### SQLite storage and offline access
 
-`simpylify.storage` provides a tested SQLite storage layer for multiple cards
-and extraction sessions. The CLI still writes CSV; switching the default
-extraction to SQLite is tracked in #7. See [DATABASE.md](docs/DATABASE.md)
-for the schema, transaction rules, and security limits (databases are not
-encrypted).
+The CLI stores all extracted categories in SQLite. The standalone
+`simpylify.storage` API is also available for Python callers. Databases support
+multiple cards and historical extraction sessions; they are not encrypted.
+Offline list/status commands and database-backed CSV export are tracked in #9
+and #10. See [DATABASE.md](docs/DATABASE.md) for the schema, transaction rules,
+and security limits.
 
 ## Extracted files and CSV columns
 

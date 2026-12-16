@@ -1,8 +1,8 @@
 # SQLite Database
 
-Status: the storage layer (`simpylify.storage`) exists and is tested. The CLI
-does not use it yet; the default extraction will switch to SQLite in #7.
-CSV export from the database (#10) and legacy CSV import (#11) follow.
+The CLI uses this database by default. Passing `--output DIR` explicitly
+selects the legacy direct-to-CSV compatibility workflow. Database-backed CSV
+export (#10) and legacy CSV import (#11) are separate follow-up work.
 
 ## Requirements and connection settings
 

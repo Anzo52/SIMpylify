@@ -9,7 +9,7 @@ cli.py ──> card.py (only pySim/pyscard interface, read-only)
    └─> exporters/csv.py, exporters/provenance.py
               atomic CSV staging/commit, JSON attempt state, directory lock
 
-storage/ (not yet used by the CLI; see DATABASE.md)
+storage/ (default CLI persistence; see DATABASE.md)
    schema.py    versioned migrations, category table definitions
    database.py  open/validate/migrate, sessions, per-category transactions
 ```
@@ -26,8 +26,8 @@ storage/ (not yet used by the CLI; see DATABASE.md)
 
 ## Planned changes
 
-SQLite becomes the authoritative store (`storage/` package added in #6; CLI
-integration in #7) and CSV
-becomes an export generated from the database (#10). Extractors remain
-unchanged by the persistence migration; a mapping layer converts row values to
-typed database columns. See `docs/ROADMAP.md`.
+SQLite is the authoritative store (`storage/` package, #6, integrated by #7).
+The CLI's explicit `--output` option retains direct-to-CSV compatibility;
+database-backed CSV export is tracked by #10. Extractors remain independent of
+persistence; a mapping layer converts their rows to typed database columns.
+See `docs/ROADMAP.md`.

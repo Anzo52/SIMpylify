@@ -17,6 +17,7 @@ from simpylify.card import CardError, PySimCard, select_reader
 from simpylify.exporters.csv import CSVSchemaError, contains_card_id, write_csv
 from simpylify.exporters.provenance import save_state
 from simpylify.extractors import contacts, multimedia, sms, inventory, files
+from simpylify.storage import open_database
 
 
 class Decoder:
@@ -547,23 +548,43 @@ def test_cli_rejects_malformed_rows_without_extracting(tmp_path, monkeypatch, ca
     assert "malformed row" in caplog.text
 
 
-@pytest.mark.parametrize("arguments,directory", [([], "sim-export"), (["--output", "custom"], "custom")])
-def test_cli_default_writes_all_headers(tmp_path, monkeypatch, arguments, directory):
+def test_cli_default_writes_all_categories_to_database(tmp_path, monkeypatch):
     @contextmanager
     def opened(index):
         assert index == 0
-        yield SimpleNamespace(card_id=lambda: "card-a")
+        yield SimpleNamespace(card_id=lambda: "8900000000000000001")
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(cli, "open_card", opened)
     modules = (contacts, multimedia, sms, inventory, files)
     for module in modules:
         monkeypatch.setattr(module, "extract", lambda card: ([], []))
-    assert cli.main(arguments) == 0
-    output = tmp_path / directory
+    assert cli.main([]) == 0
+    with open_database(tmp_path / "sim-export" / "simpylify.db", readonly=True) as db:
+        session = db.sessions()[0]
+        assert session["status"] == "complete"
+        assert {result["category"] for result in db.category_results(session["id"])} == {
+            "contacts", "multimedia", "sms", "inventory", "files"
+        }
+        assert all(result["record_count"] == 0
+                   for result in db.category_results(session["id"]))
+
+
+def test_cli_explicit_output_preserves_legacy_csv_workflow(tmp_path, monkeypatch):
+    @contextmanager
+    def opened(index):
+        yield SimpleNamespace(card_id=lambda: "card-a")
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(cli, "open_card", opened)
+    for module in (contacts, multimedia, sms, inventory, files):
+        monkeypatch.setattr(module, "extract", lambda card: ([], []))
+    assert cli.main(["--output", "custom"]) == 0
+    output = tmp_path / "custom"
     assert {path.name for path in output.glob("*.csv")} == {
         "contacts.csv", "multimedia.csv", "sms.csv", "inventory.csv", "files.csv"
     }
-    for name, module in zip(("contacts", "multimedia", "sms", "inventory", "files"), modules):
+    for name, module in (("contacts", contacts), ("multimedia", multimedia), ("sms", sms),
+                         ("inventory", inventory), ("files", files)):
         with (output / (name + ".csv")).open(newline="", encoding="utf-8") as stream:
             assert next(csv.reader(stream)) == ["card_id", *module.COLUMNS]
 
@@ -625,11 +646,11 @@ def test_cli_default_continues_after_failure_and_appends_multiple_cards(tmp_path
     for module in (multimedia, sms, inventory, files):
         monkeypatch.setattr(module, "extract", lambda card: ([{}], []))
     monkeypatch.setattr(contacts, "extract", lambda card: ([{}], ["unavailable"]))
-    assert cli.main([]) == 1
+    assert cli.main(["--output", "sim-export"]) == 1
     output = tmp_path / "sim-export"
     assert (output / "files.csv").exists()
     current_card[0] = "card-b"
-    assert cli.main([]) == 1
+    assert cli.main(["--output", "sim-export"]) == 1
     assert not (output / "contacts.csv").exists()
     assert len(list(output.glob("contacts.partial-*.csv"))) == 2
     for name in ("multimedia", "sms", "inventory", "files"):

@@ -7,8 +7,9 @@ All notable changes to this project are documented here. Versions follow
 
 ### Added
 - `simpylify.storage`: SQLite storage layer with a versioned, normalized
-  schema, per-category transactions, and immutable history (#6). The CLI
-  does not use it yet; see `docs/DATABASE.md`.
+  schema, per-category transactions, and immutable history (#6).
+- SQLite is now the default CLI persistence; explicit `--output` preserves
+  the legacy direct-to-CSV workflow (#7).
 - Roadmap, status, architecture, and agent guidance documentation.
 
 ### Changed
