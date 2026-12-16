@@ -13,6 +13,7 @@ All notable changes to this project are documented here. Versions follow
 
 ### Changed
 - SQLite migration history is append-only and validated against the schema version.
+- Session handles are rejected when used with a different SQLite database.
 - SQLite JSON storage rejects non-finite numbers.
 - Writers reject databases that require hot-journal recovery before identity
   can be checked, without modifying the database or journal.
