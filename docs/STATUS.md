@@ -18,8 +18,12 @@ Last audit: 2026-12-16, at `main` commit `7b2d10a` (version 0.1.0).
 
 Contacts (EF.ADN + EXT1), SMS (DELIVER/SUBMIT), multimedia BER-TLV objects
 (EF.MML/EF.MMDF, undecoded), known-profile inventory, generic file extraction,
-explicit file paths, ICCID or label card identity, transactional CSV export
+explicit file paths, ICCID or label card identity, atomic CSV export
 with JSON provenance, directory lock, spreadsheet-safe CSV.
+
+CSV and provenance files are replaced atomically individually, not together.
+An interruption between publication and the provenance update leaves a pending
+attempt; subsequent runs reject it and require inspection and a new directory.
 
 ## Known gaps and issues
 
