@@ -413,6 +413,29 @@ def test_history_rows_cannot_be_deleted_or_edited(path):
         assert db.errors(session.results["sms"]) == ["e1"]
 
 
+@pytest.mark.parametrize("conflict", ["id", "category"])
+def test_finished_empty_result_cannot_be_replaced(path, conflict):
+    with open_database(path) as db:
+        session = db.begin_session(ICCID, "iccid", ["contacts"])
+        db.store_category(session, "contacts", [])
+        db.finish_session(session)
+        result_id = session.results["contacts"]
+        original = db.category_results(session.id)
+        result_id_to_insert = result_id if conflict == "id" else result_id + 1
+        with pytest.raises(sqlite3.IntegrityError, match="results cannot be deleted"):
+            db.connection.execute(
+                "INSERT OR REPLACE INTO category_results (id, session_id, category, status) "
+                "VALUES (?, ?, 'contacts', 'pending')", (result_id_to_insert, session.id))
+        assert db.category_results(session.id) == original
+        with pytest.raises(sqlite3.IntegrityError, match="result is not a pending contacts result"):
+            db.connection.execute("INSERT INTO contacts (result_id, position) VALUES (?, 0)",
+                                  (result_id,))
+
+    for readonly in (False, True):
+        with open_database(path, readonly=readonly) as db:
+            assert db.connection.execute("PRAGMA recursive_triggers").fetchone()[0] == 1
+
+
 def test_schema_check_includes_sqlite_like_names(path):
     open_database(path).close()
     connection = sqlite3.connect(path)

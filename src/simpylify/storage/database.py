@@ -72,6 +72,7 @@ def _expected_schema():
     """Build the latest schema in memory to compare against an opened database."""
     connection = sqlite3.connect(":memory:")
     try:
+        connection.execute("PRAGMA recursive_triggers = ON")
         for _, _, statements in schema.MIGRATIONS:
             for statement in statements:
                 connection.execute(statement)
@@ -208,10 +209,13 @@ class Database:
         connection = self.connection
         try:
             # trusted_schema=OFF limits what a crafted database schema can execute.
-            for pragma in ("foreign_keys = ON", "trusted_schema = OFF", "temp_store = MEMORY"):
+            for pragma in ("foreign_keys = ON", "recursive_triggers = ON",
+                           "trusted_schema = OFF", "temp_store = MEMORY"):
                 connection.execute("PRAGMA " + pragma)
             if connection.execute("PRAGMA foreign_keys").fetchone()[0] != 1:
                 raise StorageError("SQLite foreign key enforcement is unavailable")
+            if connection.execute("PRAGMA recursive_triggers").fetchone()[0] != 1:
+                raise StorageError("SQLite recursive trigger enforcement is unavailable")
         except sqlite3.Error as exc:
             raise StorageError(_describe(exc)) from None
         with self.transaction(immediate=not self.readonly) as db:
