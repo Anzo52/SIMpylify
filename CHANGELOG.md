@@ -12,6 +12,8 @@ All notable changes to this project are documented here. Versions follow
 - Roadmap, status, architecture, and agent guidance documentation.
 
 ### Changed
+- Writers reject databases that require hot-journal recovery before identity
+  can be checked, without modifying the database or journal.
 - Contact and SMS storage requires non-null source files and record numbers.
 - `.gitignore` now excludes databases, journals, `sim-export/`, partial CSVs
   and provenance files.

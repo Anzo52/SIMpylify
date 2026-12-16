@@ -125,6 +125,18 @@ def _check_file(path, fd):
         raise StorageError("Database path changed while opening")
 
 
+def _identity_version(db):
+    application_id = db.execute("PRAGMA application_id").fetchone()[0]
+    version = db.execute("PRAGMA user_version").fetchone()[0]
+    if application_id == 0 and version == 0 and not _schema_objects(db):
+        return version, True
+    if application_id != schema.APPLICATION_ID:
+        raise StorageError("File is not a SIMpylify database")
+    if version > schema.MIGRATIONS[-1][0]:
+        raise StorageError("Database schema is newer than this SIMpylify version")
+    return version, False
+
+
 def open_database(path, *, readonly=False, timeout=DEFAULT_TIMEOUT):
     """Open (and for writers, create or migrate) a SIMpylify database.
 
@@ -147,8 +159,18 @@ def open_database(path, *, readonly=False, timeout=DEFAULT_TIMEOUT):
     connection = None
     try:
         _check_file(path, fd)
+        readonly_target = f"file:{quote(str(path.resolve()))}?mode=ro"
+        if not readonly:
+            preflight = sqlite3.connect(readonly_target, timeout=timeout, isolation_level=None, uri=True)
+            try:
+                _check_file(path, fd)
+                preflight.execute("BEGIN")
+                _identity_version(preflight)
+                _check_file(path, fd)
+            finally:
+                preflight.close()
         if readonly:
-            target, uri = f"file:{quote(str(path.resolve()))}?mode=ro", True
+            target, uri = readonly_target, True
         else:
             target, uri = str(path), False
         connection = sqlite3.connect(target, timeout=timeout, isolation_level=None, uri=uri)
@@ -224,17 +246,12 @@ class Database:
         except sqlite3.Error as exc:
             raise StorageError(_describe(exc)) from None
         with self.transaction(immediate=not self.readonly) as db:
-            application_id = db.execute("PRAGMA application_id").fetchone()[0]
-            version = db.execute("PRAGMA user_version").fetchone()[0]
+            version, empty = _identity_version(db)
             latest = schema.MIGRATIONS[-1][0]
-            if application_id == 0 and version == 0 and not _schema_objects(db):
+            if empty:
                 if self.readonly:
                     raise StorageError("Database is empty; it has not been initialized")
                 db.execute(f"PRAGMA application_id = {schema.APPLICATION_ID:d}")
-            elif application_id != schema.APPLICATION_ID:
-                raise StorageError("File is not a SIMpylify database")
-            elif version > latest:
-                raise StorageError("Database schema is newer than this SIMpylify version")
             if version < latest:
                 if self.readonly:
                     raise StorageError("Database schema requires migration by a write command")
