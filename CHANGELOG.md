@@ -12,6 +12,7 @@ All notable changes to this project are documented here. Versions follow
 - Roadmap, status, architecture, and agent guidance documentation.
 
 ### Changed
+- SQLite rejects category results added to finished sessions.
 - SQLite storage reports when a failed category cannot be marked failed.
 - SQLite migration history is append-only and validated against the schema version.
 - Session handles are rejected when used with a different SQLite database.

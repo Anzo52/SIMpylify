@@ -47,7 +47,7 @@ Released migrations are never edited; changes add a new version. Version 1's
 record tables are generated from `schema.CATEGORIES`; before changing a
 category's columns, freeze version 1's SQL and add a migration.
 
-## Schema (version 2)
+## Schema (version 3)
 
 | Table | Purpose |
 |-------|---------|
@@ -107,7 +107,8 @@ but are rejected by other database files.
 Category-level transactions preserve successful categories when a later one
 fails, and avoid holding the write lock during slow card reads. Triggers
 enforce that rows can only be added to a pending result of the matching
-category, that stored cards, rows, and errors cannot be updated or deleted,
+category, that results can only be added to pending sessions, that stored
+cards, rows, and errors cannot be updated or deleted,
 and that results and sessions cannot be deleted or changed once finished.
 Finalizing a result requires counts matching its stored rows and errors;
 finalizing a session requires all categories to be finished and its status to

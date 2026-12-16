@@ -698,8 +698,8 @@ def test_migration_history_is_immutable(path, statement):
 @pytest.mark.parametrize("readonly", [False, True])
 @pytest.mark.parametrize("change", [
     "DELETE FROM schema_migrations WHERE version = 1",
-    "UPDATE schema_migrations SET version = 3 WHERE version = 1",
-    "INSERT INTO schema_migrations VALUES (3, 'now', 'test', 'extra')",
+    "UPDATE schema_migrations SET version = 4 WHERE version = 1",
+    "INSERT INTO schema_migrations VALUES (4, 'now', 'test', 'extra')",
     "PRAGMA user_version = 1",
     "PRAGMA user_version = 0",
 ])
@@ -734,7 +734,25 @@ def test_version_one_history_is_checked_before_upgrade(path, monkeypatch, tamper
         with open_database(path) as db:
             assert db.schema_version() == migrations[-1][0]
             assert [v for (v,) in db.connection.execute(
-                "SELECT version FROM schema_migrations ORDER BY version")] == [1, 2]
+                "SELECT version FROM schema_migrations ORDER BY version")] == [1, 2, 3]
+
+
+def test_version_two_upgrade_protects_finished_session(path, monkeypatch):
+    migrations = schema.MIGRATIONS
+    monkeypatch.setattr(schema, "MIGRATIONS", migrations[:2])
+    with open_database(path) as db:
+        session = db.begin_session(ICCID, "iccid", ["contacts"])
+        db.store_category(session, "contacts", [])
+        db.finish_session(session)
+    monkeypatch.setattr(schema, "MIGRATIONS", migrations)
+    with pytest.raises(StorageError, match="requires migration"):
+        open_database(path, readonly=True)
+    with open_database(path) as db:
+        assert db.schema_version() == 3
+        with pytest.raises(sqlite3.IntegrityError, match="finished sessions are immutable"):
+            db.connection.execute("INSERT INTO category_results (session_id, category, status) "
+                                  "VALUES (?, 'sms', 'pending')", (session.id,))
+        assert len(db.category_results(session.id)) == 1
 
 
 def test_failed_migration_leaves_database_unchanged(path, monkeypatch):
@@ -804,16 +822,19 @@ def test_history_rows_cannot_be_deleted_or_edited(path):
         assert db.errors(session.results["sms"]) == ["e1"]
 
 
+@pytest.mark.parametrize("finished", [False, True])
 @pytest.mark.parametrize("conflict", ["id", "category"])
-def test_finished_empty_result_cannot_be_replaced(path, conflict):
+def test_finished_empty_result_cannot_be_replaced(path, conflict, finished):
     with open_database(path) as db:
         session = db.begin_session(ICCID, "iccid", ["contacts"])
         db.store_category(session, "contacts", [])
-        db.finish_session(session)
+        if finished:
+            db.finish_session(session)
         result_id = session.results["contacts"]
         original = db.category_results(session.id)
         result_id_to_insert = result_id if conflict == "id" else result_id + 1
-        with pytest.raises(sqlite3.IntegrityError, match="results cannot be deleted"):
+        message = "finished sessions are immutable" if finished else "results cannot be deleted"
+        with pytest.raises(sqlite3.IntegrityError, match=message):
             db.connection.execute(
                 "INSERT OR REPLACE INTO category_results (id, session_id, category, status) "
                 "VALUES (?, ?, 'contacts', 'pending')", (result_id_to_insert, session.id))
@@ -825,6 +846,34 @@ def test_finished_empty_result_cannot_be_replaced(path, conflict):
     for readonly in (False, True):
         with open_database(path, readonly=readonly) as db:
             assert db.connection.execute("PRAGMA recursive_triggers").fetchone()[0] == 1
+
+
+@pytest.mark.parametrize("outcome", ["complete", "partial", "failed"])
+def test_category_results_cannot_be_added_to_finished_session(path, outcome):
+    with open_database(path) as db:
+        session = db.begin_session(ICCID, "iccid", ["contacts", "sms"])
+        if outcome == "failed":
+            db.fail_category(session, "contacts", "error")
+        else:
+            db.store_category(session, "contacts", [])
+        if outcome == "complete":
+            db.store_category(session, "sms", [])
+        else:
+            db.fail_category(session, "sms", "error")
+        assert db.finish_session(session) == outcome
+        original = db.category_results(session.id)
+        with pytest.raises(sqlite3.IntegrityError, match="finished sessions are immutable"):
+            db.connection.execute("INSERT INTO category_results (session_id, category, status) "
+                                  "VALUES (?, 'inventory', 'pending')", (session.id,))
+        assert db.category_results(session.id) == original
+
+
+def test_category_results_can_be_added_to_pending_session(path):
+    with open_database(path) as db:
+        session = db.begin_session(ICCID, "iccid", ["contacts"])
+        db.connection.execute("INSERT INTO category_results (session_id, category, status) "
+                              "VALUES (?, 'sms', 'pending')", (session.id,))
+        assert {result["category"] for result in db.category_results(session.id)} == {"contacts", "sms"}
 
 
 def test_schema_check_includes_sqlite_like_names(path):

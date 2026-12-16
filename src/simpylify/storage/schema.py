@@ -173,4 +173,9 @@ BEGIN SELECT RAISE(ABORT, 'result is not pending'); END""",
 MIGRATIONS = (
     (1, "initial schema", _version_1()),
     (2, "protect migration history", _immutable("schema_migrations", "migration history is immutable")),
+    (3, "protect finished session history", [
+        """CREATE TRIGGER category_results_insert BEFORE INSERT ON category_results
+WHEN EXISTS (SELECT 1 FROM sessions WHERE id = NEW.session_id AND status != 'pending')
+BEGIN SELECT RAISE(ABORT, 'finished sessions are immutable'); END""",
+    ]),
 )
