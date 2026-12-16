@@ -29,8 +29,9 @@ integrity of the CSV files used by downstream tools.
 - Diagnostic logs contain counts and exception types rather than card payloads,
   ICCIDs, or user-supplied labels.
 - CSV exports are created or appended with owner-only `0600` permissions.
-- Existing exports are checked for exact schemas, complete final lines, and
-  valid rows before appending.
+- Existing exports are checked for exact schemas, complete final lines, valid
+  rows, and provenance before appending. A directory lock coordinates
+  participating SIMpylify processes; CSV replacement is atomic.
 - By default, exports prefix potentially formula-like text with an apostrophe.
   `--raw-csv` preserves text but must be treated as potentially dangerous in
   spreadsheet applications.
@@ -48,13 +49,14 @@ integrity of the CSV files used by downstream tools.
 - Spreadsheet mitigation is not guaranteed across consumers, changes exported
   text, and does not replace disabling formula evaluation or importer
   validation. Spreadsheet software may alter data when saving.
-- Concurrent exports to the same output directory are unsupported.
+- The directory lock is advisory and does not stop non-SIMpylify processes or
+  malicious users with directory access from changing files.
 - No persistent cache stores card payloads, but the process, page cache,
   spreadsheet applications, backups, shell history, and process listings may
   retain sensitive values. Manual `--card-id` labels are command-line visible.
-- A partial write or interrupted process can leave a valid header or partial
-  row. Callers must check the exit status and do not assume an incomplete file
-  is reliable.
+- Failed extraction rows are stored in separate sensitive CSVs. A process
+  interrupted between provenance and CSV updates leaves a pending transaction
+  requiring review and a new output directory; it is not assumed complete.
 
 ## Reporter guidance
 

@@ -47,8 +47,9 @@ simpylify
 ```
 
 This writes `contacts.csv`, `multimedia.csv`, `sms.csv`, `inventory.csv`, and
-`files.csv`. The directory is created if needed; each selected CSV gets a header
-even if it has no data rows. Existing compatible CSVs are appended, not replaced.
+`files.csv` for successfully completed categories. The directory is created
+if needed; each successful category gets a header even if it has no data rows.
+New rows are atomically appended to existing compatible exports.
 Every row has a `card_id` column containing the ICCID read from the card. Before
 extracting each selected category, SIMpylify checks that category's CSV: if any
 row already has the same card ID, it skips the entire category. Other categories
@@ -56,15 +57,17 @@ without that ID still run, and a different card is appended normally. The check
 does not modify or remove duplicates already present. These exports contain
 sensitive identifiers and may contain personal data.
 
-An existing row counts even if a previous extraction was partial or reported an
-error. To retry, refresh data, or include additional `--file-path` values for an
-already exported card, use a new `--output` directory; changing the contents of
-the card does not automatically refresh prior rows. A header-only CSV contains
-no card ID, so a category that produced no rows will be attempted again.
-For example, after a partial contacts export, retry just that category with
-`simpylify --contacts --output ./retry-contacts`. Keep the old export until
-you have reviewed the new one; do not append it blindly to the partial data.
-This is a category-level retry, not an automatic record-level resume.
+If extraction reports errors, the existing category CSV is unchanged and the
+attempt's partial rows, when serializable, are written to a separate
+`CATEGORY.partial-<random-id>.csv`. These files contain sensitive card data.
+Retry the category in the same directory; a successful attempt is committed
+to the category CSV without merging its earlier partial output. This is a
+category-level retry, not record-level resume. To refresh a successfully
+exported category or include additional `--file-path` values for a card already
+present, use a new `--output` directory. A header-only CSV contains no card ID,
+so a category that produced no rows will be attempted again.
+Failures before CSV publication are recorded as failed and can also be retried;
+they might not produce a partial CSV.
 
 If the ICCID cannot be read, extraction stops without writing CSV rows. When
 you know which card is inserted, you can instead supply a stable, nonempty
@@ -73,11 +76,25 @@ SIMpylify cannot verify a manually supplied label. Command-line arguments may be
 visible in shell history and process listings, so avoid using sensitive values
 as manual labels.
 
-CSVs from versions without `card_id`, files with a different header, empty
-existing files, and files with malformed rows or an incomplete final line are not modified.
-Archive those files or choose a new `--output` directory before exporting; the
-tool cannot reliably assign old rows to a card. Do not run simultaneous exports
-to the same directory.
+Each category has an owner-only `.simpylify-CATEGORY.json` provenance file.
+It records attempt status (`pending`, `complete`, or `failed`), CSV mode, and
+the best available installed pySim Git revision (`unknown` when unavailable).
+It does not include card IDs or payloads. Revision detection is best-effort,
+not an integrity attestation. Mixed modes and revisions can be identified in
+the attempt history. The directory lock `.simpylify.lock` prevents concurrent
+SIMpylify exports; a competing run fails rather than waiting. Do not delete the
+lock file while a run is active. The lock is advisory and does not prevent
+other programs modifying exports. `--dry-run` does not acquire the lock.
+
+Existing CSVs without provenance, incompatible or malformed CSVs, and incomplete
+transactions are not automatically accepted. Choose a new `--output` directory
+or manually review and migrate the old export; do not fabricate completion
+records. A `pending` attempt means a process may have stopped between recording
+and committing: inspect both the provenance and CSV before any manual recovery.
+CSV reading permits fields up to at least 16 MiB, covering the hex and escaped
+JSON forms of 65,535-byte files.
+An interrupted process may leave owner-only `.simpylify-csv-*` temporary files
+containing card data; review and remove those files when no export is running.
 
 By default, CSV exports mitigate common spreadsheet formula injection by
 prefixing an apostrophe to
@@ -88,7 +105,7 @@ disable formula evaluation and use a trusted importer. Manual card
 labels that would require a prefix are rejected to preserve exact card identity.
 Use `--raw-csv` only when original text is required and spreadsheet formula
 execution is not a risk; raw CSV files can execute formulas when opened. Use a
-new output directory when changing modes or upgrading from earlier versions:
+new output directory when changing modes for an already exported card:
 existing categories may be skipped, and older CSV rows are not converted.
 
 Select a different reader or output directory, or filter to specific modes:
@@ -261,10 +278,10 @@ or of the installed upstream revision.
 - Each extractor returns `(rows, errors)` and defines its CSV `COLUMNS`.
   Partial results and raw data are retained where possible; generic decoding
   errors expose exception types rather than payload-bearing exception messages.
-- CSV output accepts row iterables, validates extra fields and existing headers,
-  and appends rows labeled with the ICCID or supplied card label. Extractor
-  `COLUMNS` remain independent of the CLI-added `card_id` column. Write
-  failures may leave partial files; check the exit status before using an export.
+- CSV output accepts row iterables, validates extra fields and existing rows,
+  and atomically publishes rows labeled with the ICCID or supplied card label.
+  Extractor `COLUMNS` remain independent of the CLI-added `card_id` column.
+  Check the exit status and provenance before using an export.
 - Performance improvements target redundant card operations: denied-file reads
   terminate early, unavailable subtrees are not selected, and shared EXT1 reads
   are reused within an extraction. Free SMS slots are skipped before converting
