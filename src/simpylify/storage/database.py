@@ -265,7 +265,7 @@ class Database:
             if empty:
                 if self.readonly:
                     raise StorageError("Database is empty; it has not been initialized")
-                db.execute(f"PRAGMA application_id = {schema.APPLICATION_ID:d}")
+                db.execute("PRAGMA application_id = 0x53494D50")
             if version < latest:
                 if self.readonly:
                     raise StorageError("Database schema requires migration by a write command")
