@@ -757,10 +757,14 @@ def test_history_rows_cannot_be_deleted_or_edited(path):
         conn = db.connection
         for statement in ("DELETE FROM sms", "DELETE FROM extraction_errors",
                           "UPDATE extraction_errors SET message = 'tampered'",
-                          "DELETE FROM category_results", "DELETE FROM sessions",
-                          "DELETE FROM cards", "UPDATE cards SET identity = 'other'"):
+                          "UPDATE cards SET identity = 'other'"):
             with pytest.raises(sqlite3.IntegrityError):
                 conn.execute(statement)
+        for table, message in (("category_results", "results cannot be deleted"),
+                               ("sessions", "sessions cannot be deleted"),
+                               ("cards", "stored cards are immutable")):
+            with pytest.raises(sqlite3.IntegrityError, match=message):
+                conn.execute(f"DELETE FROM {table}")
         assert len(db.rows(session.results["sms"])) == 1
         assert db.errors(session.results["sms"]) == ["e1"]
 
@@ -846,6 +850,33 @@ def test_foreign_wal_database_keeps_journal_mode(tmp_path):
     connection = sqlite3.connect(path)
     assert connection.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
     connection.close()
+
+
+def test_valid_wal_database_switches_to_delete(path):
+    open_database(path).close()
+    connection = sqlite3.connect(path)
+    assert connection.execute("PRAGMA journal_mode = WAL").fetchone()[0] == "wal"
+    connection.close()
+    with open_database(path) as db:
+        assert db.connection.execute("PRAGMA journal_mode").fetchone()[0] == "delete"
+
+
+def test_writable_open_rejects_non_delete_journal_mode(path, monkeypatch):
+    open_database(path).close()
+    real_connect = sqlite3.connect
+
+    class WalConnection(sqlite3.Connection):
+        def execute(self, sql, *args, **kwargs):
+            if sql == "PRAGMA journal_mode = DELETE":
+                return super().execute("SELECT 'wal'")
+            return super().execute(sql, *args, **kwargs)
+
+    def connect(*args, **kwargs):
+        return real_connect(*args, factory=WalConnection, **kwargs)
+
+    monkeypatch.setattr(storage_db.sqlite3, "connect", connect)
+    with pytest.raises(StorageError, match="DELETE journal mode"):
+        open_database(path)
 
 
 @pytest.mark.parametrize("foreign", [True, False])
