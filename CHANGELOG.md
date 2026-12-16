@@ -6,7 +6,14 @@ All notable changes to this project are documented here. Versions follow
 ## [Unreleased]
 
 ### Added
+- `simpylify.storage`: SQLite storage layer with a versioned, normalized
+  schema, per-category transactions, and immutable history (#6). The CLI
+  does not use it yet; see `docs/DATABASE.md`.
 - Roadmap, status, architecture, and agent guidance documentation.
+
+### Changed
+- `.gitignore` now excludes databases, journals, `sim-export/`, partial CSVs
+  and provenance files.
 
 ## [0.1.0] - unreleased
 
