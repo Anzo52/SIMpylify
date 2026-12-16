@@ -127,6 +127,17 @@ def test_invalid_category_selection_is_rejected(path):
         assert db.sessions() == []
 
 
+@pytest.mark.parametrize("config, expected", [
+    (None, {}), ({}, {}), ([], []), (False, False), (0, 0), ("", ""),
+    ({"enabled": True}, {"enabled": True}),
+])
+def test_session_configuration_is_preserved(path, config, expected):
+    with open_database(path) as db:
+        db.begin_session(ICCID, "iccid", ["contacts"], config=config)
+        assert db.sessions()[0]["config"] == json.dumps(
+            expected, sort_keys=True, ensure_ascii=False)
+
+
 def test_session_statuses_and_empty_category(path):
     with open_database(path) as db:
         session = db.begin_session(ICCID, "iccid", ["contacts", "sms", "multimedia"],

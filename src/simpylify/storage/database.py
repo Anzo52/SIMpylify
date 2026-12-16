@@ -279,7 +279,7 @@ class Database:
         if not categories or any(category not in schema.CATEGORIES for category in categories):
             raise StorageError("Unknown or empty category selection")
         try:
-            encoded = json.dumps(config or {}, sort_keys=True, ensure_ascii=False)
+            encoded = json.dumps({} if config is None else config, sort_keys=True, ensure_ascii=False)
         except (TypeError, ValueError):
             raise StorageError("Session configuration is not JSON serializable") from None
         now = _now()
