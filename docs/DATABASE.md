@@ -28,7 +28,8 @@ records each applied migration. On open:
 
 - A new or zero-length file is initialized (writers only).
 - A database with a different application ID, including any non-empty SQLite
-  file created by another program, is rejected unchanged.
+  file created by another program, is rejected unchanged. Persistent settings
+  such as the journal mode are applied only after validation.
 - A newer schema version is rejected unchanged.
 - An older version is migrated in one transaction; a failed migration rolls
   back completely. Read-only opens report that migration is required.
@@ -94,8 +95,9 @@ stored but the extractor reported errors), `failed` (nothing stored).
 Category-level transactions preserve successful categories when a later one
 fails, and avoid holding the write lock during slow card reads. Triggers
 enforce that rows can only be added to a pending result of the matching
-category, that stored rows are immutable, and that finished results and
-sessions cannot be changed. Each session adds new rows; earlier sessions are
+category, that stored cards, rows, and errors cannot be updated or deleted,
+and that results and sessions cannot be deleted or changed once finished.
+The database is append-only: removing data means deleting the database file. Each session adds new rows; earlier sessions are
 never modified, so a failed extraction cannot overwrite earlier results.
 
 A process interrupted mid-session leaves the session (and unfinished
@@ -131,7 +133,8 @@ The database is **not encrypted**. It contains ICCIDs/labels, contacts,
 messages, and other card data. New files are `0600` and newly created parent
 directories `0700`; SQLite creates journals with the database file's
 permissions. Existing file permissions are not changed. Symlinked and
-non-regular database paths are refused, and the path is re-checked after
-opening; keep databases in directories that untrusted users cannot write.
+non-regular database paths are refused, and the path's inode is re-checked
+after SQLite opens it. A narrow race remains because SQLite opens the path by
+name; keep databases in directories that untrusted users cannot write.
 `secure_delete` and journal deletion do not guarantee secure erasure on
 journaling filesystems, SSDs, snapshots, or backups. See `THREAT_MODEL.md`.

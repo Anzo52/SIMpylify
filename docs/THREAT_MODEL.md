@@ -44,7 +44,8 @@ integrity of the CSV files and SQLite databases used by downstream tools.
   `0700`, symlinked or non-regular paths are refused, and temporary SQLite
   data is kept in memory. WAL sidecar files are not used.
 - Each category is stored in one transaction; failures roll back without
-  changing earlier sessions, and stored records are immutable via triggers.
+  changing earlier sessions. Triggers make stored history append-only
+  (no updates or deletes of stored records, errors, cards, or finished results).
 - The card-ID optimization prevents category duplication but is not an identity
   attestation when `--card-id` supplies a label.
 
@@ -73,8 +74,8 @@ integrity of the CSV files and SQLite databases used by downstream tools.
   is not secure erasure. Restrictive permissions do not protect against
   root, the same user, or compromised systems.
 - A path check race remains if an untrusted user can write the database
-  directory; the path is re-verified after opening, but such directories are
-  unsupported.
+  directory; the inode is re-verified after SQLite opens the path, but such
+  directories are unsupported.
 
 ## Reporter guidance
 

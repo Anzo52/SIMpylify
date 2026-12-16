@@ -81,9 +81,10 @@ def _expected_schema():
 
 
 def _schema_objects(connection):
+    # Compare every object; only statistics tables created by ANALYZE are ignored.
     return sorted(connection.execute(
         "SELECT type, name, tbl_name, sql FROM sqlite_schema "
-        "WHERE name NOT LIKE 'sqlite_%' ORDER BY type, name").fetchall())
+        "WHERE name NOT GLOB 'sqlite_stat[0-9]*' ORDER BY type, name").fetchall())
 
 
 def _value(kind, value):
@@ -137,6 +138,7 @@ def open_database(path, *, readonly=False, timeout=DEFAULT_TIMEOUT):
         raise StorageError("Database does not exist") from None
     except OSError as exc:
         raise StorageError(f"Cannot open database file ({type(exc).__name__})") from None
+    connection = None
     try:
         _check_file(path, fd)
         if readonly:
@@ -144,8 +146,16 @@ def open_database(path, *, readonly=False, timeout=DEFAULT_TIMEOUT):
         else:
             target, uri = str(path), False
         connection = sqlite3.connect(target, timeout=timeout, isolation_level=None, uri=uri)
-    except sqlite3.Error as exc:
-        raise StorageError(_describe(exc)) from None
+        # SQLite opens the path itself; verify it was not replaced meanwhile.
+        _check_file(path, fd)
+    except BaseException as exc:
+        if connection is not None:
+            connection.close()
+        if isinstance(exc, sqlite3.Error):
+            raise StorageError(_describe(exc)) from None
+        if isinstance(exc, OSError):
+            raise StorageError(f"Cannot verify database file ({type(exc).__name__})") from None
+        raise
     finally:
         os.close(fd)
     database = Database(connection, path, readonly)
@@ -200,9 +210,6 @@ class Database:
             # trusted_schema=OFF limits what a crafted database schema can execute.
             for pragma in ("foreign_keys = ON", "trusted_schema = OFF", "temp_store = MEMORY"):
                 connection.execute("PRAGMA " + pragma)
-            if not self.readonly:
-                for pragma in ("journal_mode = DELETE", "synchronous = FULL", "secure_delete = ON"):
-                    connection.execute("PRAGMA " + pragma)
             if connection.execute("PRAGMA foreign_keys").fetchone()[0] != 1:
                 raise StorageError("SQLite foreign key enforcement is unavailable")
         except sqlite3.Error as exc:
@@ -225,6 +232,13 @@ class Database:
                 self._migrate(db, version)
             if _schema_objects(db) != _expected_schema():
                 raise StorageError("Database schema does not match the expected SIMpylify schema")
+        if not self.readonly:
+            # Persistent settings change the file, so apply them only once validated.
+            try:
+                for pragma in ("journal_mode = DELETE", "synchronous = FULL", "secure_delete = ON"):
+                    connection.execute("PRAGMA " + pragma)
+            except sqlite3.Error as exc:
+                raise StorageError(_describe(exc)) from None
 
     @staticmethod
     def _migrate(db, current):

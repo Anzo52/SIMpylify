@@ -60,9 +60,14 @@ def _record_table(category, table, columns, unique):
 WHEN NOT EXISTS (SELECT 1 FROM category_results
                  WHERE id = NEW.result_id AND status = 'pending' AND category = '{category}')
 BEGIN SELECT RAISE(ABORT, 'result is not a pending {category} result'); END""",
-        f"""CREATE TRIGGER {table}_update BEFORE UPDATE ON {table}
-BEGIN SELECT RAISE(ABORT, 'stored records are immutable'); END""",
-    ]
+    ] + _immutable(table, "stored records are immutable")
+
+
+def _immutable(table, message, update=True):
+    """Reject deletes (and optionally updates) so stored history is append-only."""
+    actions = ("UPDATE", "DELETE") if update else ("DELETE",)
+    return [f"""CREATE TRIGGER {table}_{action.lower()} BEFORE {action} ON {table}
+BEGIN SELECT RAISE(ABORT, '{message}'); END""" for action in actions]
 
 
 def _version_1():
@@ -105,6 +110,9 @@ def _version_1():
     UNIQUE (session_id, category),
     CHECK ((status = 'pending') = (completed_at IS NULL))
 ) STRICT""",
+        *_immutable("cards", "stored cards are immutable"),
+        *_immutable("sessions", "sessions cannot be deleted", update=False),
+        *_immutable("category_results", "results cannot be deleted", update=False),
         """CREATE TRIGGER sessions_final BEFORE UPDATE ON sessions
 WHEN OLD.status != 'pending'
 BEGIN SELECT RAISE(ABORT, 'finished sessions are immutable'); END""",
@@ -121,6 +129,7 @@ BEGIN SELECT RAISE(ABORT, 'finished results are immutable'); END""",
         """CREATE TRIGGER extraction_errors_insert BEFORE INSERT ON extraction_errors
 WHEN NOT EXISTS (SELECT 1 FROM category_results WHERE id = NEW.result_id AND status = 'pending')
 BEGIN SELECT RAISE(ABORT, 'result is not pending'); END""",
+        *_immutable("extraction_errors", "stored errors are immutable"),
     ]
     for category, (table, columns, unique) in CATEGORIES.items():
         statements += _record_table(category, table, columns, unique)
