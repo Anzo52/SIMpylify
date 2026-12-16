@@ -7,8 +7,10 @@ from pathlib import Path
 import re
 
 from .card import CardError, check_dependencies, open_card
-from .exporters.csv import (CSVSchemaError, contains_card_id, sanitize_spreadsheet_value,
-                            validate_csv, write_csv)
+from .exporters.csv import (CSVSchemaError, commit_csv, contains_card_id, sanitize_spreadsheet_value,
+                            stage_csv, validate_csv)
+from .exporters.provenance import (ExportStateError, begin_attempt, output_lock,
+                                   pysim_revision, read_state, save_state)
 from .extractors import contacts, multimedia, sms, inventory, files
 
 
@@ -81,6 +83,79 @@ def parser():
     return result
 
 
+def validate_outputs(directory, selected):
+    states = {}
+    for name, module in selected.items():
+        states[name] = read_state(directory, name)
+        try:
+            validate_csv(directory / (name + ".csv"), ("card_id", *module.COLUMNS))
+        except CSVSchemaError as exc:
+            raise CSVSchemaError(f"{name}.csv: {exc}; use a new output directory") from exc
+    return states
+
+
+def extract_selected(args, selected, states):
+    total_errors = 0
+    with open_card(args.reader) as card:
+        revision = pysim_revision()
+        card_id = args.card_id if args.card_id is not None else card.card_id()
+        for name, module in selected.items():
+            output = args.output / (name + ".csv")
+            attempt = None
+            publication_started = False
+            try:
+                if contains_card_id(output, ("card_id", *module.COLUMNS), card_id):
+                    print(f"{name}: skipped (card already present) -> {output}")
+                    continue
+                state = states[name]
+                attempt = begin_attempt(args.output, name, state,
+                                        "spreadsheet-safe" if args.spreadsheet_safe else "raw",
+                                        revision)
+                if name == "files" and args.file_path:
+                    rows, errors = module.extract(card, paths=args.file_path)
+                else:
+                    rows, errors = module.extract(card)
+                target = output
+                if errors:
+                    target = args.output / f"{name}.partial-{attempt['id']}.csv"
+                with stage_csv(target, ("card_id", *module.COLUMNS),
+                               ({"card_id": card_id, **row} for row in rows),
+                               spreadsheet_safe=args.spreadsheet_safe) as staged:
+                    publication_started = True
+                    commit_csv(staged, target)
+                attempt["status"] = "failed" if errors else "complete"
+                if errors:
+                    attempt["partial_file"] = target.name
+                save_state(args.output, name, state)
+                print(f"{name}: {len(rows)} records, {len(errors)} errors -> {target}")
+                statuses = status_counts(rows)
+                if statuses:
+                    summary = ", ".join(f"{status}={count}" for status, count in sorted(statuses.items()))
+                    print(f"{name}: status rows: {summary}")
+                error_rows = error_row_counts(rows)
+                if error_rows:
+                    summary = ", ".join(f"{kind}={count}" for kind, count in sorted(error_rows.items()))
+                    print(f"{name}: error rows: {summary}")
+                if errors:
+                    logging.warning("%s: %d extraction errors; partial results saved separately",
+                                    name, len(errors))
+                total_errors += len(errors)
+            except (CSVSchemaError, ExportStateError) as exc:
+                if attempt is not None and not publication_started:
+                    attempt["status"] = "failed"
+                    save_state(args.output, name, state)
+                total_errors += 1
+                logging.error("%s: %s", name, exc)
+            except Exception as exc:
+                if attempt is not None and not publication_started:
+                    attempt["status"] = "failed"
+                    save_state(args.output, name, state)
+                total_errors += 1
+                logging.error("%s: operation failed (%s)%s", name, type(exc).__name__,
+                              "; inspect provenance before retrying" if publication_started else "")
+    return 1 if total_errors else 0
+
+
 def main(argv=None):
     """Extract selected categories and return 0 on success, 1 on any failure.
 
@@ -110,56 +185,18 @@ def main(argv=None):
             check_dependencies()
             print("Required pySim and PC/SC entry points are present; revision and full compatibility are not verified")
             return 0
-        for name, module in selected.items():
-            try:
-                validate_csv(args.output / (name + ".csv"), ("card_id", *module.COLUMNS))
-            except CSVSchemaError as exc:
-                logging.error("%s.csv: %s; use a new output directory or archive the old file",
-                              name, exc)
-                return 1
         if args.dry_run:
+            validate_outputs(args.output, selected)
             for name in selected:
                 print(f"{name}: planned -> {args.output / (name + '.csv')}")
             print("Dry run: no card access or export performed")
             return 0
         args.output.mkdir(parents=True, exist_ok=True)
-        total_errors = 0
-        with open_card(args.reader) as card:
-            card_id = args.card_id if args.card_id is not None else card.card_id()
-            for name, module in selected.items():
-                output = args.output / (name + ".csv")
-                try:
-                    if contains_card_id(output, ("card_id", *module.COLUMNS), card_id):
-                        print(f"{name}: skipped (card already present) -> {output}")
-                        continue
-                    if name == "files" and args.file_path:
-                        rows, errors = module.extract(card, paths=args.file_path)
-                    else:
-                        rows, errors = module.extract(card)
-                    write_csv(output, ("card_id", *module.COLUMNS),
-                              ({"card_id": card_id, **row} for row in rows),
-                              spreadsheet_safe=args.spreadsheet_safe)
-                    print(f"{name}: {len(rows)} records, {len(errors)} errors -> {output}")
-                    statuses = status_counts(rows)
-                    if statuses:
-                        summary = ", ".join(f"{status}={count}" for status, count in sorted(statuses.items()))
-                        print(f"{name}: status rows: {summary}")
-                    error_rows = error_row_counts(rows)
-                    if error_rows:
-                        summary = ", ".join(f"{kind}={count}" for kind, count in sorted(error_rows.items()))
-                        print(f"{name}: error rows: {summary}")
-                    if errors:
-                        logging.warning("%s: %d extraction errors; record details are in the CSV where available",
-                                        name, len(errors))
-                    total_errors += len(errors)
-                except CSVSchemaError as exc:
-                    total_errors += 1
-                    logging.error("%s.csv: %s; use a new output directory or archive the old file",
-                                  name, exc)
-                except Exception as exc:
-                    total_errors += 1
-                    logging.error("%s: operation failed (%s)", name, type(exc).__name__)
-        return 1 if total_errors else 0
+        with output_lock(args.output):
+            return extract_selected(args, selected, validate_outputs(args.output, selected))
+    except (CSVSchemaError, ExportStateError) as exc:
+        logging.error("%s", exc)
+        return 1
     except CardError as exc:
         message = str(exc)
         if (message == "No PC/SC readers found" or

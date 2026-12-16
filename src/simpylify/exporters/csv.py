@@ -1,12 +1,32 @@
 """CSV serialization with schema-checked append."""
 
 import csv
+from contextlib import contextmanager
 import os
+import shutil
 import stat
+import tempfile
+
+from .provenance import sync_directory
+
+
+csv.field_size_limit(max(csv.field_size_limit(), 16 * 1024 * 1024))
 
 
 class CSVSchemaError(ValueError):
     """An existing CSV cannot safely receive the requested rows."""
+
+
+def _open_csv(path):
+    fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) |
+                 getattr(os, "O_NONBLOCK", 0))
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise CSVSchemaError("Existing CSV is not a regular file")
+        return os.fdopen(fd, "r", encoding="utf-8", newline="")
+    except BaseException:
+        os.close(fd)
+        raise
 
 
 def sanitize_spreadsheet_value(value):
@@ -49,7 +69,7 @@ def _validated_rows(stream, columns):
 def validate_csv(path, columns):
     """Validate an existing CSV before a run; a missing file is acceptable."""
     try:
-        with open(path, "r", encoding="utf-8", newline="") as stream:
+        with _open_csv(path) as stream:
             _validate_stream(stream, columns)
             for _ in _validated_rows(stream, columns):
                 pass
@@ -60,7 +80,7 @@ def validate_csv(path, columns):
 def contains_card_id(path, columns, card_id):
     """Check all rows for an exact card ID, rejecting malformed CSV records."""
     try:
-        with open(path, "r", encoding="utf-8", newline="") as stream:
+        with _open_csv(path) as stream:
             _validate_stream(stream, columns)
             found = False
             for row in _validated_rows(stream, columns):
@@ -71,45 +91,58 @@ def contains_card_id(path, columns, card_id):
         return False
 
 
-def write_csv(path, columns, rows, *, spreadsheet_safe=True):
-    """Create or append UTF-8 CSV with an explicit schema and owner-only access.
+@contextmanager
+def stage_csv(path, columns, rows, *, spreadsheet_safe=True):
+    """Prepare a complete owner-only CSV in the destination directory.
 
     An existing file must have the exact header, valid rows and a terminated
     final line. Spreadsheet-safe mode modifies formula-like text and rejects
     card IDs that would need modification.
-    I/O or serialization failures can leave a partial appended output.
     """
-    flags = os.O_RDWR | os.O_APPEND | getattr(os, "O_NOFOLLOW", 0)
+    path = os.fspath(path)
+    existing = None
     try:
-        fd = os.open(path, flags | os.O_CREAT | os.O_EXCL, 0o600)
-        created = True
-    except FileExistsError:
-        fd = os.open(path, flags)
-        created = False
+        existing = _open_csv(path)
+    except FileNotFoundError:
+        pass
+    temp_path = None
     try:
-        is_regular = stat.S_ISREG(os.fstat(fd).st_mode)
-    except Exception:
-        os.close(fd)
-        raise
-    if not is_regular:
-        os.close(fd)
-        raise CSVSchemaError("Existing CSV is not a regular file")
-    with os.fdopen(fd, "r+", encoding="utf-8", newline="") as stream:
-        if not created:
-            _validate_stream(stream, columns)
-            for _ in _validated_rows(stream, columns):
+        if existing is not None:
+            _validate_stream(existing, columns)
+            for _ in _validated_rows(existing, columns):
                 pass
-        os.fchmod(stream.fileno(), 0o600)
-        stream.seek(0, os.SEEK_END)
-        writer = csv.DictWriter(stream, fieldnames=columns, extrasaction="raise")
-        if created:
-            writer.writeheader()
-        for row in rows:
-            if spreadsheet_safe:
-                card_id = row.get("card_id")
-                if sanitize_spreadsheet_value(card_id) != card_id:
-                    raise CSVSchemaError("Card ID is unsafe for spreadsheet export")
-                row = {key: sanitize_spreadsheet_value(value) for key, value in row.items()}
-            writer.writerow(row)
-        stream.flush()
-        os.fsync(stream.fileno())
+        fd, temp_path = tempfile.mkstemp(prefix=".simpylify-csv-", dir=os.path.dirname(path) or ".")
+        with os.fdopen(fd, "w", encoding="utf-8", newline="") as stream:
+            writer = csv.DictWriter(stream, fieldnames=columns, extrasaction="raise")
+            if existing is None:
+                writer.writeheader()
+            else:
+                existing.seek(0)
+                shutil.copyfileobj(existing, stream)
+            for row in rows:
+                if spreadsheet_safe:
+                    card_id = row.get("card_id")
+                    if sanitize_spreadsheet_value(card_id) != card_id:
+                        raise CSVSchemaError("Card ID is unsafe for spreadsheet export")
+                    row = {key: sanitize_spreadsheet_value(value) for key, value in row.items()}
+                writer.writerow(row)
+            stream.flush()
+            os.fsync(stream.fileno())
+        yield temp_path
+    finally:
+        if existing is not None:
+            existing.close()
+        if temp_path is not None and os.path.exists(temp_path):
+            os.unlink(temp_path)
+
+
+def commit_csv(temp_path, path):
+    """Publish a staged CSV and sync the destination directory."""
+    os.replace(temp_path, path)
+    sync_directory(os.path.dirname(os.fspath(path)) or ".")
+
+
+def write_csv(path, columns, rows, *, spreadsheet_safe=True):
+    """Atomically create or append a schema-checked owner-only CSV."""
+    with stage_csv(path, columns, rows, spreadsheet_safe=spreadsheet_safe) as staged:
+        commit_csv(staged, path)

@@ -15,6 +15,7 @@ import pytest
 from simpylify import cli
 from simpylify.card import CardError, PySimCard, select_reader
 from simpylify.exporters.csv import CSVSchemaError, contains_card_id, write_csv
+from simpylify.exporters.provenance import save_state
 from simpylify.extractors import contacts, multimedia, sms, inventory, files
 
 
@@ -299,7 +300,7 @@ def test_cli_raw_csv_explicitly_preserves_formula_text(tmp_path, monkeypatch):
         assert next(csv.DictReader(stream))["name"] == "=1+1"
 
 
-def test_cli_partial_result_with_row_is_skipped_on_retry(tmp_path, monkeypatch):
+def test_cli_partial_result_is_saved_separately_and_retried(tmp_path, monkeypatch):
     @contextmanager
     def opened(index):
         yield SimpleNamespace(card_id=lambda: "card-a")
@@ -313,10 +314,13 @@ def test_cli_partial_result_with_row_is_skipped_on_retry(tmp_path, monkeypatch):
     monkeypatch.setattr(contacts, "extract", partial)
     args = ["--contacts", "--output", str(tmp_path)]
     assert cli.main(args) == 1
-    assert cli.main(args) == 0
-    assert len(calls) == 1
-    with (tmp_path / "contacts.csv").open(newline="", encoding="utf-8") as stream:
+    assert not (tmp_path / "contacts.csv").exists()
+    with next(tmp_path.glob("contacts.partial-*.csv")).open(newline="", encoding="utf-8") as stream:
         assert [row["name"] for row in csv.DictReader(stream)] == ["partial"]
+    monkeypatch.setattr(contacts, "extract", lambda card: ([{"name": "complete"}], []))
+    assert cli.main(args) == 0
+    with (tmp_path / "contacts.csv").open(newline="", encoding="utf-8") as stream:
+        assert [row["name"] for row in csv.DictReader(stream)] == ["complete"]
 
 
 def test_cli_extracts_through_mock_pcsc_transport(tmp_path, monkeypatch, caplog):
@@ -466,6 +470,7 @@ def test_cli_dry_run_rejects_malformed_existing_rows(tmp_path, monkeypatch):
     path = tmp_path / "sms.csv"
     original = ",".join(("card_id", *sms.COLUMNS)) + "\ncard,broken\n"
     path.write_text(original, encoding="utf-8")
+    save_state(tmp_path, "sms", {"version": 1, "category": "sms", "attempts": [{"status": "complete"}]})
     assert cli.main(["--dry-run", "--sms", "--output", str(tmp_path)]) == 1
     assert path.read_text(encoding="utf-8") == original
 
@@ -491,7 +496,8 @@ def test_cli_filters_and_partial_failure(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(contacts, "extract", lambda card: ([], ["unavailable"]))
     monkeypatch.setattr(sms, "extract", lambda card: ([{"body": "Hello"}], []))
     assert cli.main(["--reader", "2", "--output", str(tmp_path), "--contacts", "--sms"]) == 1
-    assert (tmp_path / "contacts.csv").exists()
+    assert not (tmp_path / "contacts.csv").exists()
+    assert list(tmp_path.glob("contacts.partial-*.csv"))
     assert (tmp_path / "sms.csv").exists()
     assert not (tmp_path / "multimedia.csv").exists()
     assert "sms: 1 records" in capsys.readouterr().out
@@ -509,6 +515,8 @@ def test_cli_skips_only_existing_categories_without_reading_them(tmp_path, monke
     monkeypatch.setattr(cli, "open_card", opened)
     write_csv(tmp_path / "contacts.csv", ("card_id", *contacts.COLUMNS),
               [{"card_id": "card-a", "name": "A"}])
+    save_state(tmp_path, "contacts", {"version": 1, "category": "contacts",
+                                     "attempts": [{"status": "complete"}]})
     original = (tmp_path / "contacts.csv").read_bytes()
     def unexpected(card):
         pytest.fail("existing category must not be extracted again")
@@ -529,6 +537,8 @@ def test_cli_rejects_malformed_rows_without_extracting(tmp_path, monkeypatch, ca
     path = tmp_path / "contacts.csv"
     contents = ",".join(("card_id", *contacts.COLUMNS)) + "\ncard-a,broken\n"
     path.write_text(contents, encoding="utf-8")
+    save_state(tmp_path, "contacts", {"version": 1, "category": "contacts",
+                                     "attempts": [{"status": "complete"}]})
     def unexpected(card):
         pytest.fail("malformed file must not be appended")
     monkeypatch.setattr(contacts, "extract", unexpected)
@@ -550,7 +560,7 @@ def test_cli_default_writes_all_headers(tmp_path, monkeypatch, arguments, direct
         monkeypatch.setattr(module, "extract", lambda card: ([], []))
     assert cli.main(arguments) == 0
     output = tmp_path / directory
-    assert {path.name for path in output.iterdir()} == {
+    assert {path.name for path in output.glob("*.csv")} == {
         "contacts.csv", "multimedia.csv", "sms.csv", "inventory.csv", "files.csv"
     }
     for name, module in zip(("contacts", "multimedia", "sms", "inventory", "files"), modules):
@@ -620,7 +630,9 @@ def test_cli_default_continues_after_failure_and_appends_multiple_cards(tmp_path
     assert (output / "files.csv").exists()
     current_card[0] = "card-b"
     assert cli.main([]) == 1
-    for name in ("contacts", "multimedia", "sms", "inventory", "files"):
+    assert not (output / "contacts.csv").exists()
+    assert len(list(output.glob("contacts.partial-*.csv"))) == 2
+    for name in ("multimedia", "sms", "inventory", "files"):
         with (output / (name + ".csv")).open(newline="", encoding="utf-8") as stream:
             assert [row["card_id"] for row in csv.DictReader(stream)] == ["card-a", "card-b"]
 
