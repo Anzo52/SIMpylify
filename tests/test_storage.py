@@ -6,6 +6,7 @@ from pathlib import Path
 import sqlite3
 import subprocess
 import sys
+import time
 
 import pytest
 
@@ -276,8 +277,10 @@ def test_pending_session_does_not_block_new_sessions(path):
 def test_concurrent_writer_waits_then_reports_lock(path):
     with open_database(path) as first, open_database(path, timeout=0.1) as second:
         first.connection.execute("BEGIN IMMEDIATE")
+        started = time.monotonic()
         with pytest.raises(StorageError, match="locked"):
             second.begin_session(ICCID, "iccid", ["sms"])
+        assert time.monotonic() - started < 2.0
         first.connection.execute("COMMIT")
         session = second.begin_session(ICCID, "iccid", ["sms"])
     # Another process holds the write lock briefly; a writer with a timeout waits.
