@@ -143,6 +143,68 @@ def test_session_statuses_and_empty_category(path):
         assert db.category_results(failed.id)[0]["failure"] == "not completed"
 
 
+@pytest.mark.parametrize("outcomes, expected", [
+    (("pending",), None),
+    (("complete", "pending"), None),
+    (("failed", "pending"), None),
+    (("partial", "pending"), None),
+    (("complete",), "complete"),
+    (("complete", "complete"), "complete"),
+    (("failed",), "failed"),
+    (("failed", "failed"), "failed"),
+    (("partial",), "partial"),
+    (("partial", "partial"), "partial"),
+    (("complete", "failed"), "partial"),
+    (("complete", "partial"), "partial"),
+    (("failed", "partial"), "partial"),
+])
+def test_direct_session_finalization_matches_results(path, outcomes, expected):
+    with open_database(path) as db:
+        categories = ("contacts", "sms")[:len(outcomes)]
+        session = db.begin_session(ICCID, "iccid", categories)
+        for category, outcome in zip(categories, outcomes):
+            if outcome == "failed":
+                db.fail_category(session, category, "failed")
+            elif outcome != "pending":
+                db.store_category(session, category, [], ["error"] if outcome == "partial" else [])
+        for status in {"complete", "partial", "failed"} - {expected}:
+            with pytest.raises(sqlite3.IntegrityError, match="session status"):
+                db.connection.execute("UPDATE sessions SET status = ?, completed_at = 'now' WHERE id = ?",
+                                      (status, session.id))
+        if expected is not None:
+            db.connection.execute("UPDATE sessions SET status = ?, completed_at = 'now' WHERE id = ?",
+                                  (expected, session.id))
+        assert db.sessions()[0]["status"] == (expected or "pending")
+
+
+def test_direct_session_finalization_requires_category(path):
+    with open_database(path) as db:
+        db.begin_session(ICCID, "iccid", ["sms"])
+        db.connection.execute(
+            "INSERT INTO sessions (uuid, card_id, status, started_at, simpylify_version, "
+            "pysim_revision, config) VALUES ('empty', 1, 'pending', 'now', 'v', 'r', '{}')")
+        with pytest.raises(sqlite3.IntegrityError, match="session status"):
+            db.connection.execute("UPDATE sessions SET status = 'partial', completed_at = 'now' "
+                                  "WHERE uuid = 'empty'")
+
+
+def test_session_finalization_migration(path, monkeypatch):
+    migrations = schema.MIGRATIONS
+    monkeypatch.setattr(schema, "MIGRATIONS", migrations[:3])
+    with open_database(path) as db:
+        finished = db.begin_session(ICCID, "iccid", ["sms"])
+        db.store_category(finished, "sms", [])
+        db.finish_session(finished)
+        pending = db.begin_session(ICCID, "iccid", ["contacts"])
+    monkeypatch.setattr(schema, "MIGRATIONS", migrations)
+    with open_database(path) as db:
+        assert [session["status"] for session in db.sessions()] == ["complete", "pending"]
+        with pytest.raises(sqlite3.IntegrityError, match="session status"):
+            db.connection.execute("UPDATE sessions SET status = 'complete', completed_at = 'now' WHERE id = ?",
+                                  (pending.id,))
+        assert db.finish_session(pending) == "failed"
+
+
 def test_partial_results_keep_rows_and_errors(path):
     with open_database(path) as db:
         session = db.begin_session(ICCID, "iccid", ["contacts"])
