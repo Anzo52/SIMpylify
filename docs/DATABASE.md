@@ -101,6 +101,8 @@ fails, and avoid holding the write lock during slow card reads. Triggers
 enforce that rows can only be added to a pending result of the matching
 category, that stored cards, rows, and errors cannot be updated or deleted,
 and that results and sessions cannot be deleted or changed once finished.
+Session finalization also requires at least one category, no pending categories,
+and a status consistent with the category outcomes.
 The database is append-only: removing data means deleting the database file. Each session adds new rows; earlier sessions are
 never modified, so a failed extraction cannot overwrite earlier results.
 

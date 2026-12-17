@@ -154,4 +154,19 @@ BEGIN SELECT RAISE(ABORT, 'record source is required'); END"""
         for category, (table, _, _) in CATEGORIES.items()
         if category not in ("contacts", "sms")
     ]),
+    (4, "validate session finalization", [
+        """CREATE TRIGGER sessions_validate_finalization BEFORE UPDATE ON sessions
+WHEN OLD.status = 'pending' AND NEW.status != 'pending' AND (
+    NOT EXISTS (SELECT 1 FROM category_results WHERE session_id = OLD.id)
+    OR EXISTS (SELECT 1 FROM category_results WHERE session_id = OLD.id AND status = 'pending')
+    OR NEW.status != CASE
+        WHEN NOT EXISTS (SELECT 1 FROM category_results
+                         WHERE session_id = OLD.id AND status != 'complete') THEN 'complete'
+        WHEN NOT EXISTS (SELECT 1 FROM category_results
+                         WHERE session_id = OLD.id AND status != 'failed') THEN 'failed'
+        ELSE 'partial'
+    END
+)
+BEGIN SELECT RAISE(ABORT, 'session status does not match category results'); END""",
+    ]),
 )
