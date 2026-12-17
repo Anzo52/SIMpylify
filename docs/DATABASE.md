@@ -18,7 +18,8 @@ export (#10) and legacy CSV import (#11) are separate follow-up work.
 - Busy timeout defaults to 5 seconds. A writer that cannot obtain the lock
   fails with "Database is locked by another process" and changes nothing.
 - Read-only access (`readonly=True`) uses SQLite `mode=ro`, never creates a
-  file, and never migrates.
+  file, and never migrates. WAL-mode files are rejected before SQLite opens
+  them, including when WAL sidecars contain uncheckpointed data.
 
 ## Identification, versions, and validation
 
@@ -42,7 +43,7 @@ Released migrations are never edited; changes add a new version. Version 1's
 record tables are generated from `schema.CATEGORIES`; before changing a
 category's columns, freeze version 1's SQL and add a migration.
 
-## Schema (version 1)
+## Schema (version 2)
 
 | Table | Purpose |
 |-------|---------|
@@ -55,8 +56,10 @@ category's columns, freeze version 1's SQL and add a migration.
 
 Every record table has `result_id` (foreign key to `category_results`) and
 `position` (extraction order, unique per result). Contacts and SMS are also
-unique per result by `source_file` + `record_number`. Records are never
-identified by name, number, body, or payload: identical records are legitimate.
+unique per result by `source_file` + `record_number`; both are required for
+new contacts and SMS rows. Migration preserves any older rows with missing
+identity fields. Records are never identified by name, number, body, or
+payload: identical records are legitimate.
 
 ### Types
 

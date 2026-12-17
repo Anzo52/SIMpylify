@@ -15,6 +15,9 @@ import os
 from pathlib import Path
 import sqlite3
 import stat
+import subprocess
+import sys
+import tempfile
 from urllib.parse import quote
 import uuid
 
@@ -109,14 +112,34 @@ def _value(kind, value):
     return value if isinstance(value, str) else str(value)
 
 
-def _check_file(path, fd):
+def _check_file(path, original=None):
     """Reject non-regular files and paths swapped after opening."""
-    info = os.fstat(fd)
+    info = os.stat(path, follow_symlinks=False)
+    if original and ((original.st_dev, original.st_ino) != (info.st_dev, info.st_ino)
+                     or not stat.S_ISREG(info.st_mode)):
+        raise StorageError("Database path changed while opening")
     if not stat.S_ISREG(info.st_mode):
         raise StorageError("Database path is not a regular file")
-    current = os.stat(path, follow_symlinks=False)
-    if (current.st_dev, current.st_ino) != (info.st_dev, info.st_ino):
-        raise StorageError("Database path changed while opening")
+    return info
+
+
+def _check_readonly_journal(path):
+    # A separate process can close its descriptor without dropping this process's
+    # SQLite locks. Immutable SQLite connections cannot reveal the WAL header.
+    code = ("import sys\n"
+            "with open(sys.argv[1], 'rb') as f: header = f.read(20)\n"
+            "sys.exit(10 if header[:16] == b'SQLite format 3\\x00' "
+            "and (header[18:19] == b'\\x02' or header[19:20] == b'\\x02') else 0)\n")
+    try:
+        result = subprocess.run([sys.executable, "-c", code, str(path)],
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                check=False)
+    except OSError as exc:
+        raise StorageError(f"Cannot verify database file ({type(exc).__name__})") from None
+    if result.returncode == 10:
+        raise StorageError("WAL-mode databases cannot be validated read-only")
+    if result.returncode:
+        raise StorageError("Cannot verify database file")
 
 
 def open_database(path, *, readonly=False, timeout=DEFAULT_TIMEOUT):
@@ -127,27 +150,43 @@ def open_database(path, *, readonly=False, timeout=DEFAULT_TIMEOUT):
     """
     if sqlite3.sqlite_version_info < MINIMUM_SQLITE:
         raise StorageError("SQLite 3.37 or newer is required")
-    path = Path(path)
-    flags = os.O_RDONLY if readonly else os.O_RDWR | os.O_CREAT
-    flags |= getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NONBLOCK", 0)
+    path = Path(os.path.abspath(path))
     try:
-        if not readonly and not path.parent.exists():
-            path.parent.mkdir(parents=True, mode=0o700)
-        fd = os.open(path, flags, 0o600)
+        if not readonly:
+            missing = []
+            parent = path.parent
+            while not parent.exists():
+                missing.append(parent)
+                parent = parent.parent
+            for directory in reversed(missing):
+                directory.mkdir(mode=0o700, exist_ok=True)
+            if not os.path.lexists(path):
+                fd, temporary = tempfile.mkstemp(prefix=".simpylify-", dir=path.parent)
+                os.close(fd)
+                try:
+                    try:
+                        os.link(temporary, path)
+                    except FileExistsError:
+                        pass
+                finally:
+                    os.unlink(temporary)
+        info = _check_file(path)
+        if readonly:
+            _check_readonly_journal(path)
+            _check_file(path, info)
     except FileNotFoundError:
         raise StorageError("Database does not exist") from None
     except OSError as exc:
         raise StorageError(f"Cannot open database file ({type(exc).__name__})") from None
     connection = None
     try:
-        _check_file(path, fd)
         if readonly:
-            target, uri = f"file:{quote(str(path.resolve()))}?mode=ro", True
+            target, uri = f"file:{quote(str(path))}?mode=ro", True
         else:
             target, uri = str(path), False
         connection = sqlite3.connect(target, timeout=timeout, isolation_level=None, uri=uri)
         # SQLite opens the path itself; verify it was not replaced meanwhile.
-        _check_file(path, fd)
+        _check_file(path, info)
     except BaseException as exc:
         if connection is not None:
             connection.close()
@@ -156,9 +195,7 @@ def open_database(path, *, readonly=False, timeout=DEFAULT_TIMEOUT):
         if isinstance(exc, OSError):
             raise StorageError(f"Cannot verify database file ({type(exc).__name__})") from None
         raise
-    finally:
-        os.close(fd)
-    database = Database(connection, path, readonly)
+    database = Database(connection, path, readonly, info.st_size == 0)
     try:
         database._prepare()
     except BaseException:
@@ -170,10 +207,11 @@ def open_database(path, *, readonly=False, timeout=DEFAULT_TIMEOUT):
 class Database:
     """A SIMpylify database connection. Use open_database() to construct."""
 
-    def __init__(self, connection, path, readonly):
+    def __init__(self, connection, path, readonly, initially_empty):
         self.connection = connection
         self.path = path
         self.readonly = readonly
+        self.initially_empty = initially_empty
 
     def __enter__(self):
         return self
@@ -200,7 +238,7 @@ class Database:
                     self.connection.execute("ROLLBACK")
                 except sqlite3.Error:
                     pass
-            if isinstance(exc, (sqlite3.Error, ValueError, TypeError)):
+            if isinstance(exc, (sqlite3.Error, ValueError, TypeError, OverflowError)):
                 raise StorageError(_describe(exc)) from None
             raise
 
@@ -221,6 +259,8 @@ class Database:
             if application_id == 0 and version == 0 and not _schema_objects(db):
                 if self.readonly:
                     raise StorageError("Database is empty; it has not been initialized")
+                if not self.initially_empty:
+                    raise StorageError("File is not a SIMpylify database")
                 db.execute(f"PRAGMA application_id = {schema.APPLICATION_ID:d}")
             elif application_id != schema.APPLICATION_ID:
                 raise StorageError("File is not a SIMpylify database")

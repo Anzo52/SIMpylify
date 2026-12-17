@@ -149,8 +149,8 @@ or required entry points are unavailable.
 Use `simpylify --dry-run` to validate the existing SQLite schema read-only or,
 with `--output`, validate selected legacy CSV files. It does not create
 directories, connect to a reader, read a card, or test card access or output
-writability. Missing or invalid databases and invalid legacy exports produce a
-nonzero exit status.
+writability. Missing, invalid, or WAL-mode databases and invalid legacy exports
+produce a nonzero exit status.
 
 ### Known-path inventory and generic decoding
 

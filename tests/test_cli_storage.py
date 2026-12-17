@@ -9,7 +9,8 @@ import pytest
 from simpylify import cli
 from simpylify.card import CardError
 from simpylify.extractors import contacts, files, inventory, multimedia, sms
-from simpylify.storage import open_database
+from simpylify.storage import StorageError, open_database
+from simpylify.storage.database import Database
 
 
 ICCID = "8900000000000000001"
@@ -175,3 +176,22 @@ def test_open_card_failure_does_not_create_session(tmp_path, monkeypatch):
     assert cli.main(["--database", str(path), "--contacts"]) == 1
     with open_database(path, readonly=True) as db:
         assert db.sessions() == []
+
+
+def test_session_creation_failure_keeps_storage_diagnostic(tmp_path, monkeypatch, caplog):
+    @contextmanager
+    def card_context(index):
+        try:
+            yield SimpleNamespace(card_id=lambda: ICCID)
+        except Exception:
+            raise CardError("card failure") from None
+
+    def failed(*args, **kwargs):
+        raise StorageError("Database is locked by another process; retry later")
+
+    monkeypatch.setattr(cli, "open_card", card_context)
+    monkeypatch.setattr(Database, "begin_session", failed)
+    with caplog.at_level("ERROR"):
+        assert cli.main(["--database", str(tmp_path / "test.db"), "--contacts"]) == 1
+    assert "Database is locked" in caplog.text
+    assert "card failure" not in caplog.text

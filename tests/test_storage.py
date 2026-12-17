@@ -45,7 +45,7 @@ def test_new_database_is_initialized_owner_only(path):
             assert db.connection.execute("PRAGMA foreign_keys").fetchone()[0] == 1
             assert db.connection.execute("PRAGMA journal_mode").fetchone()[0] == "delete"
             migrations = db.connection.execute("SELECT version, description FROM schema_migrations").fetchall()
-            assert migrations == [(1, "initial schema")]
+            assert migrations == [(version, description) for version, description, _ in schema.MIGRATIONS]
             # The rollback journal exists only during a write and must not be more permissive.
             db.connection.execute("BEGIN IMMEDIATE")
             db.connection.execute("INSERT INTO cards (identity_kind, identity, first_seen_at) "
@@ -173,13 +173,15 @@ def test_duplicates_and_changes_to_finished_results_are_rejected(path):
         result = session.results["contacts"]
         conn = db.connection
         with pytest.raises(sqlite3.IntegrityError, match="pending"):
-            conn.execute("INSERT INTO contacts (result_id, position, source_file) VALUES (?, 9, 'x')", (result,))
+            conn.execute("INSERT INTO contacts (result_id, position, source_file, record_number) "
+                         "VALUES (?, 9, 'x', 9)", (result,))
         with pytest.raises(sqlite3.IntegrityError, match="immutable"):
             conn.execute("UPDATE contacts SET name = 'changed'")
         with pytest.raises(sqlite3.IntegrityError, match="immutable"):
             conn.execute("UPDATE category_results SET status = 'pending' WHERE id = ?", (result,))
         with pytest.raises(sqlite3.IntegrityError, match="pending sms"):
-            conn.execute("INSERT INTO sms (result_id, position, source_file) VALUES (?, 0, 'x')", (result,))
+            conn.execute("INSERT INTO sms (result_id, position, source_file, record_number) "
+                         "VALUES (?, 0, 'x', 1)", (result,))
         db.finish_session(session)
         with pytest.raises(sqlite3.IntegrityError, match="immutable"):
             conn.execute("UPDATE sessions SET status = 'complete' WHERE id = ?", (session.id,))
@@ -314,7 +316,7 @@ def test_newer_or_tampered_schema_is_rejected(path):
     connection.close()
     assert "newer" in unchanged(path)
     connection = sqlite3.connect(path)
-    connection.execute("PRAGMA user_version = 1")
+    connection.execute(f"PRAGMA user_version = {schema.MIGRATIONS[-1][0]}")
     connection.execute("DROP TRIGGER contacts_update")
     connection.close()
     assert "does not match" in unchanged(path)
@@ -340,21 +342,23 @@ def test_symlink_and_non_regular_paths_are_rejected(path, tmp_path):
 
 def test_migrations_apply_in_order_and_readonly_requires_migration(path, monkeypatch):
     open_database(path).close()
-    extra = (2, "synthetic test migration", ["CREATE INDEX synthetic_index ON cards (first_seen_at)"])
+    version = schema.MIGRATIONS[-1][0] + 1
+    extra = (version, "synthetic test migration", ["CREATE INDEX synthetic_index ON cards (first_seen_at)"])
     monkeypatch.setattr(schema, "MIGRATIONS", schema.MIGRATIONS + (extra,))
     with pytest.raises(StorageError, match="requires migration"):
         open_database(path, readonly=True)
     with open_database(path) as db:
-        assert db.schema_version() == 2
-        assert [v for (v,) in db.connection.execute("SELECT version FROM schema_migrations ORDER BY version")] == [1, 2]
+        assert db.schema_version() == version
+        assert [v for (v,) in db.connection.execute("SELECT version FROM schema_migrations ORDER BY version")] == list(range(1, version + 1))
     with open_database(path, readonly=True) as db:
-        assert db.schema_version() == 2
+        assert db.schema_version() == version
 
 
 def test_failed_migration_leaves_database_unchanged(path, monkeypatch):
     open_database(path).close()
     original = path.read_bytes()
-    broken = (2, "broken", ["CREATE INDEX ok_index ON cards (first_seen_at)", "CREATE TABLE cards (x)"])
+    broken = (schema.MIGRATIONS[-1][0] + 1, "broken",
+              ["CREATE INDEX ok_index ON cards (first_seen_at)", "CREATE TABLE cards (x)"])
     monkeypatch.setattr(schema, "MIGRATIONS", schema.MIGRATIONS + (broken,))
     with pytest.raises(StorageError):
         open_database(path)
@@ -450,3 +454,113 @@ def test_path_replaced_while_sqlite_opens_is_rejected(path, tmp_path, monkeypatc
     with pytest.raises(StorageError, match="changed"):
         open_database(path)
     assert target.read_bytes() == b""
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX process-wide record locks")
+def test_opening_another_connection_preserves_existing_write_lock(path):
+    with open_database(path) as first:
+        first.connection.execute("BEGIN IMMEDIATE")
+        with open_database(path, readonly=True):
+            pass
+        with pytest.raises(StorageError, match="locked"):
+            open_database(path, timeout=0)
+        script = ("import sqlite3, sys\n"
+                  "c = sqlite3.connect(sys.argv[1], timeout=0, isolation_level=None)\n"
+                  "try: c.execute('BEGIN IMMEDIATE')\n"
+                  "except sqlite3.OperationalError: sys.exit(1)\n")
+        assert subprocess.run([sys.executable, "-c", script, str(path)]).returncode == 1
+        first.connection.execute("ROLLBACK")
+        assert subprocess.run([sys.executable, "-c", script, str(path)]).returncode == 0
+
+
+def test_nested_directories_are_private_and_concurrent_creation_is_tolerated(tmp_path, monkeypatch):
+    path = tmp_path / "a" / "b" / "database.db"
+    mkdir = Path.mkdir
+
+    def concurrent_mkdir(directory, *args, **kwargs):
+        if not directory.exists():
+            mkdir(directory, mode=0o700)
+        return mkdir(directory, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "mkdir", concurrent_mkdir)
+    old = os.umask(0)
+    try:
+        open_database(path).close()
+    finally:
+        os.umask(old)
+    assert (tmp_path / "a").stat().st_mode & 0o777 == 0o700
+    assert path.parent.stat().st_mode & 0o777 == 0o700
+
+
+@pytest.mark.parametrize("with_wal", [False, True])
+def test_readonly_wal_validation_has_no_side_effects(tmp_path, with_wal):
+    path = tmp_path / "wal.db"
+    connection = sqlite3.connect(path)
+    connection.execute("PRAGMA journal_mode = WAL")
+    connection.execute("CREATE TABLE foreign_table (x)")
+    connection.commit()
+    if not with_wal:
+        connection.close()
+    before = {p.name: p.read_bytes() for p in tmp_path.iterdir()}
+    try:
+        with pytest.raises(StorageError, match="WAL"):
+            open_database(path, readonly=True)
+        assert {p.name: p.read_bytes() for p in tmp_path.iterdir()} == before
+    finally:
+        if with_wal:
+            connection.close()
+
+
+def test_memory_name_is_a_persistent_file(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    with open_database(":memory:") as db:
+        db.finish_session(db.begin_session(ICCID, "iccid", ["sms"]))
+    with open_database(":memory:", readonly=True) as db:
+        assert db.sessions()[0]["status"] == "failed"
+
+
+def test_nonempty_schemaless_database_is_rejected(tmp_path):
+    path = tmp_path / "foreign.db"
+    with sqlite3.connect(path) as conn:
+        conn.execute("CREATE TABLE other (x)")
+        conn.execute("DROP TABLE other")
+    assert path.stat().st_size > 0
+    assert "not a SIMpylify database" in unchanged(path)
+
+
+def test_integer_overflow_rolls_back_and_marks_category_failed(path):
+    with open_database(path) as db:
+        session = db.begin_session(ICCID, "iccid", ["contacts"])
+        with pytest.raises(StorageError, match="OverflowError"):
+            db.store_category(session, "contacts", [contact(1), contact(2**63)])
+        assert db.rows(session.results["contacts"]) == []
+        assert db.category_results(session.id)[0]["status"] == "failed"
+
+
+@pytest.mark.parametrize("category", ["contacts", "sms"])
+@pytest.mark.parametrize("row", [{}, {"source_file": "x"}, {"record_number": 1},
+                                {"source_file": None, "record_number": 1},
+                                {"source_file": "x", "record_number": None}])
+def test_missing_record_identity_is_rejected(path, category, row):
+    with open_database(path) as db:
+        session = db.begin_session(ICCID, "iccid", [category])
+        with pytest.raises(StorageError):
+            db.store_category(session, category, [row])
+        assert db.rows(session.results[category]) == []
+        assert db.category_results(session.id)[0]["status"] == "failed"
+
+
+def test_identity_migration_preserves_existing_rows(path, monkeypatch):
+    migrations = schema.MIGRATIONS
+    monkeypatch.setattr(schema, "MIGRATIONS", migrations[:1])
+    with open_database(path) as db:
+        session = db.begin_session(ICCID, "iccid", ["contacts"])
+        db.store_category(session, "contacts", [{"source_file": "x"}])
+        db.finish_session(session)
+    monkeypatch.setattr(schema, "MIGRATIONS", migrations)
+    with open_database(path) as db:
+        assert db.rows(session.results["contacts"])[0]["record_number"] is None
+        next_session = db.begin_session(ICCID, "iccid", ["contacts"])
+        with pytest.raises(sqlite3.IntegrityError, match="identity"):
+            db.connection.execute("INSERT INTO contacts (result_id, position, source_file) VALUES (?, 0, 'x')",
+                                  (next_session.results["contacts"],))

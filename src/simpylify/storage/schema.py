@@ -141,4 +141,10 @@ BEGIN SELECT RAISE(ABORT, 'result is not pending'); END""",
 # changing CATEGORIES, freeze version 1 as literal SQL and add a migration.
 MIGRATIONS = (
     (1, "initial schema", _version_1()),
+    (2, "require contact and SMS identities", [
+        f"""CREATE TRIGGER {table}_identity_insert BEFORE INSERT ON {table}
+WHEN NEW.source_file IS NULL OR NEW.record_number IS NULL
+BEGIN SELECT RAISE(ABORT, 'record identity is required'); END"""
+        for table in ("contacts", "sms")
+    ]),
 )
