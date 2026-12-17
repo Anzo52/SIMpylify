@@ -642,7 +642,8 @@ def test_identity_migration_preserves_existing_rows(path, monkeypatch):
     monkeypatch.setattr(schema, "MIGRATIONS", migrations[:1])
     with open_database(path) as db:
         session = db.begin_session(ICCID, "iccid", ["contacts"])
-        db.store_category(session, "contacts", [{"source_file": "x"}])
+        db.connection.execute("INSERT INTO contacts (result_id, position, source_file) VALUES (?, 0, 'x')",
+                              (session.results["contacts"],))
         db.finish_session(session)
     monkeypatch.setattr(schema, "MIGRATIONS", migrations)
     with open_database(path) as db:
@@ -690,10 +691,43 @@ def test_identity_migration_preserves_missing_source(path):
     conn.commit()
     conn.close()
     with open_database(path) as db:
-        assert db.schema_version() == 2
+        assert db.schema_version() == schema.MIGRATIONS[-1][0]
         assert db.rows(1)[0]["source_file"] is None
         with pytest.raises(sqlite3.IntegrityError, match="identity"):
             db.connection.execute("INSERT INTO contacts (result_id, position) VALUES (1, 1)")
+
+
+@pytest.mark.parametrize("category", schema.CATEGORIES)
+@pytest.mark.parametrize("missing", [{}, {"source_file": None}])
+def test_source_file_required_for_all_categories(path, category, missing):
+    with open_database(path) as db:
+        session = db.begin_session(ICCID, "iccid", [category])
+        valid = {"source_file": "synthetic"}
+        if category in ("contacts", "sms"):
+            valid["record_number"] = 1
+        with pytest.raises(StorageError):
+            db.store_category(session, category, [valid, missing])
+        assert db.rows(session.results[category]) == []
+        assert db.category_results(session.id)[0]["status"] == "failed"
+
+
+@pytest.mark.parametrize("category", schema.CATEGORIES)
+def test_source_migration_preserves_history_and_rejects_new_nulls(path, monkeypatch, category):
+    migrations = schema.MIGRATIONS
+    monkeypatch.setattr(schema, "MIGRATIONS", migrations[:2])
+    with open_database(path) as db:
+        session = db.begin_session(ICCID, "iccid", [category])
+        table = schema.CATEGORIES[category][0]
+        if category not in ("contacts", "sms"):
+            db.connection.execute(f"INSERT INTO {table} (result_id, position) VALUES (?, 0)",
+                                  (session.results[category],))
+    monkeypatch.setattr(schema, "MIGRATIONS", migrations)
+    with open_database(path) as db:
+        if category not in ("contacts", "sms"):
+            assert db.rows(session.results[category])[0]["source_file"] is None
+        with pytest.raises(sqlite3.IntegrityError):
+            db.connection.execute(f"INSERT INTO {table} (result_id, position) VALUES (?, 1)",
+                                  (session.results[category],))
 
 
 @pytest.mark.skipif(os.name != "posix", reason="POSIX process locks")

@@ -342,7 +342,7 @@ class Database:
         On failure nothing is stored for the category, the result is marked
         failed when possible, and StorageError is raised.
         """
-        table, columns, _ = schema.CATEGORIES[category]
+        table, columns, unique = schema.CATEGORIES[category]
         result_id = session.results[category]
         names = [name for name, _ in columns]
         insert = (f"INSERT INTO {table} (result_id, position, {', '.join(names)}) "
@@ -354,6 +354,8 @@ class Database:
                 for position, row in enumerate(rows):
                     if set(row) - set(names):
                         raise ValueError("row contains an unexpected field")
+                    if any(row.get(name) is None for name in ("source_file", *unique)):
+                        raise ValueError("row is missing a required field")
                     db.execute(insert, (result_id, position,
                                         *(_value(kind, row.get(name)) for name, kind in columns)))
                     count += 1

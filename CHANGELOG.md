@@ -15,9 +15,9 @@ All notable changes to this project are documented here. Versions follow
 ### Changed
 - `.gitignore` now excludes databases, journals, `sim-export/`, partial CSVs
   and provenance files.
-- Database validation rejects WAL-mode files in read-only mode; new contact and
-  SMS records require source-file and record-number identities. Existing
-  records are preserved during migration.
+- Database validation rejects WAL-mode files in read-only mode; all new
+  records require a source file, and contact and SMS records also require a
+  record number. Existing records are preserved during migration.
 
 ## [0.1.0] - unreleased
 

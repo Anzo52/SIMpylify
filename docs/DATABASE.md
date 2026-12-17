@@ -43,7 +43,7 @@ Released migrations are never edited; changes add a new version. Version 1's
 record tables are generated from `schema.CATEGORIES`; before changing a
 category's columns, freeze version 1's SQL and add a migration.
 
-## Schema (version 2)
+## Schema (version 3)
 
 | Table | Purpose |
 |-------|---------|
@@ -56,8 +56,9 @@ category's columns, freeze version 1's SQL and add a migration.
 
 Every record table has `result_id` (foreign key to `category_results`) and
 `position` (extraction order, unique per result). Contacts and SMS are also
-unique per result by `source_file` + `record_number`; both are required for
-new contacts and SMS rows. Migration preserves any older rows with missing
+unique per result by `source_file` + `record_number`. All new rows require
+`source_file`, and contacts and SMS also require `record_number`. Insert
+triggers enforce these requirements while preserving older rows with missing
 identity fields. Records are never identified by name, number, body, or
 payload: identical records are legitimate.
 
