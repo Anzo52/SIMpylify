@@ -109,14 +109,15 @@ def _value(kind, value):
     return value if isinstance(value, str) else str(value)
 
 
-def _check_file(path, fd):
-    """Reject non-regular files and paths swapped after opening."""
-    info = os.fstat(fd)
+def _check_file(path, expected=None):
+    """Reject non-regular files and paths swapped after checking."""
+    info = os.stat(path, follow_symlinks=False)
+    if expected is not None and ((expected.st_dev, expected.st_ino) != (info.st_dev, info.st_ino)
+                                 or not stat.S_ISREG(info.st_mode)):
+        raise StorageError("Database path changed while opening")
     if not stat.S_ISREG(info.st_mode):
         raise StorageError("Database path is not a regular file")
-    current = os.stat(path, follow_symlinks=False)
-    if (current.st_dev, current.st_ino) != (info.st_dev, info.st_ino):
-        raise StorageError("Database path changed while opening")
+    return info
 
 
 def open_database(path, *, readonly=False, timeout=DEFAULT_TIMEOUT):
@@ -127,27 +128,38 @@ def open_database(path, *, readonly=False, timeout=DEFAULT_TIMEOUT):
     """
     if sqlite3.sqlite_version_info < MINIMUM_SQLITE:
         raise StorageError("SQLite 3.37 or newer is required")
-    path = Path(path)
-    flags = os.O_RDONLY if readonly else os.O_RDWR | os.O_CREAT
-    flags |= getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NONBLOCK", 0)
+    path = Path(os.path.abspath(path))
     try:
-        if not readonly and not path.parent.exists():
-            path.parent.mkdir(parents=True, mode=0o700)
-        fd = os.open(path, flags, 0o600)
+        if not readonly:
+            missing = []
+            parent = path.parent
+            while not parent.exists():
+                missing.append(parent)
+                parent = parent.parent
+            for directory in reversed(missing):
+                directory.mkdir(mode=0o700, exist_ok=True)
+                if not directory.is_dir():
+                    raise StorageError("Database parent is not a directory")
+            try:
+                fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+            except FileExistsError:
+                pass
+            else:
+                os.close(fd)
+        info = _check_file(path)
     except FileNotFoundError:
         raise StorageError("Database does not exist") from None
     except OSError as exc:
         raise StorageError(f"Cannot open database file ({type(exc).__name__})") from None
     connection = None
     try:
-        _check_file(path, fd)
         if readonly:
             target, uri = f"file:{quote(str(path.resolve()))}?mode=ro", True
         else:
             target, uri = str(path), False
         connection = sqlite3.connect(target, timeout=timeout, isolation_level=None, uri=uri)
         # SQLite opens the path itself; verify it was not replaced meanwhile.
-        _check_file(path, fd)
+        _check_file(path, info)
     except BaseException as exc:
         if connection is not None:
             connection.close()
@@ -156,9 +168,7 @@ def open_database(path, *, readonly=False, timeout=DEFAULT_TIMEOUT):
         if isinstance(exc, OSError):
             raise StorageError(f"Cannot verify database file ({type(exc).__name__})") from None
         raise
-    finally:
-        os.close(fd)
-    database = Database(connection, path, readonly)
+    database = Database(connection, path, readonly, info.st_size == 0)
     try:
         database._prepare()
     except BaseException:
@@ -170,10 +180,11 @@ def open_database(path, *, readonly=False, timeout=DEFAULT_TIMEOUT):
 class Database:
     """A SIMpylify database connection. Use open_database() to construct."""
 
-    def __init__(self, connection, path, readonly):
+    def __init__(self, connection, path, readonly, initially_empty):
         self.connection = connection
         self.path = path
         self.readonly = readonly
+        self.initially_empty = initially_empty
 
     def __enter__(self):
         return self
@@ -200,7 +211,7 @@ class Database:
                     self.connection.execute("ROLLBACK")
                 except sqlite3.Error:
                     pass
-            if isinstance(exc, (sqlite3.Error, ValueError, TypeError)):
+            if isinstance(exc, (sqlite3.Error, ValueError, TypeError, OverflowError)):
                 raise StorageError(_describe(exc)) from None
             raise
 
@@ -219,6 +230,8 @@ class Database:
             version = db.execute("PRAGMA user_version").fetchone()[0]
             latest = schema.MIGRATIONS[-1][0]
             if application_id == 0 and version == 0 and not _schema_objects(db):
+                if not self.initially_empty:
+                    raise StorageError("File is not a SIMpylify database")
                 if self.readonly:
                     raise StorageError("Database is empty; it has not been initialized")
                 db.execute(f"PRAGMA application_id = {schema.APPLICATION_ID:d}")

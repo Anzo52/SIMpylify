@@ -15,6 +15,8 @@ All notable changes to this project are documented here. Versions follow
 ### Changed
 - `.gitignore` now excludes databases, journals, `sim-export/`, partial CSVs
   and provenance files.
+- New contact and SMS records require source-file and record-number identities;
+  existing records are preserved during migration.
 
 ## [0.1.0] - unreleased
 

@@ -42,7 +42,7 @@ Released migrations are never edited; changes add a new version. Version 1's
 record tables are generated from `schema.CATEGORIES`; before changing a
 category's columns, freeze version 1's SQL and add a migration.
 
-## Schema (version 1)
+## Schema (version 2)
 
 | Table | Purpose |
 |-------|---------|
@@ -57,6 +57,8 @@ Every record table has `result_id` (foreign key to `category_results`) and
 `position` (extraction order, unique per result). Contacts and SMS are also
 unique per result by `source_file` + `record_number`. Records are never
 identified by name, number, body, or payload: identical records are legitimate.
+New contact and SMS records require both identity fields; migration preserves
+older records even when either field is missing.
 
 ### Types
 
@@ -134,7 +136,7 @@ messages, and other card data. New files are `0600` and newly created parent
 directories `0700`; SQLite creates journals with the database file's
 permissions. Existing file permissions are not changed. Symlinked and
 non-regular database paths are refused, and the path's inode is re-checked
-after SQLite opens it. A narrow race remains because SQLite opens the path by
-name; keep databases in directories that untrusted users cannot write.
+after SQLite opens it. A race remains because SQLite opens the path by name;
+keep databases in directories that untrusted users cannot write.
 `secure_delete` and journal deletion do not guarantee secure erasure on
 journaling filesystems, SSDs, snapshots, or backups. See `THREAT_MODEL.md`.
