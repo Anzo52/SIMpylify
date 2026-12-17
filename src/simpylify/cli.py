@@ -168,10 +168,14 @@ def extract_to_database(args, selected):
         with open_card(args.reader) as card:
             revision = pysim_revision()
             identity = args.card_id if args.card_id is not None else card.card_id()
-            session = database.begin_session(
-                identity, "label" if args.card_id is not None else "iccid", list(selected),
-                config={"reader": args.reader, "file_paths": list(args.file_path)},
-                pysim_revision=revision)
+            try:
+                session = database.begin_session(
+                    identity, "label" if args.card_id is not None else "iccid", list(selected),
+                    config={"reader": args.reader, "file_paths": list(args.file_path)},
+                    pysim_revision=revision)
+            except StorageError as exc:
+                logging.error("Unable to create extraction session: %s", exc)
+                return 1
             for name, module in selected.items():
                 try:
                     if name == "files" and args.file_path:
