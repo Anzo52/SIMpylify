@@ -49,6 +49,9 @@ simpylify --database ./cards.db
 simpylify --database ./cards.db --contacts --sms
 ```
 
+Existing database files must not grant group or other permissions for writable
+extraction; their permissions are not changed automatically.
+
 Each run records a new historical session. The database supports multiple
 cards and repeated examinations; prior results are not overwritten. Successful
 categories are committed independently, including categories with zero rows.

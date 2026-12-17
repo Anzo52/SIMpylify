@@ -139,7 +139,9 @@ with open_database("sim-export/simpylify.db", readonly=True) as db:
 The database is **not encrypted**. It contains ICCIDs/labels, contacts,
 messages, and other card data. New files are `0600` and newly created parent
 directories `0700`; SQLite creates journals with the database file's
-permissions. Existing file permissions are not changed. Symlinked and
+permissions. Writable opens reject existing files with group or other
+permissions; they do not change file permissions. Read-only inspection does
+not enforce this restriction. Symlinked and
 non-regular database paths are refused, and the path's inode is re-checked
 after SQLite opens it. A race remains because SQLite opens the path by name;
 keep databases in directories that untrusted users cannot write.

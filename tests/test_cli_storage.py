@@ -1,6 +1,7 @@
 """Hardware-free tests for SQLite-backed CLI extraction."""
 
 from contextlib import contextmanager
+import os
 import sqlite3
 from types import SimpleNamespace
 
@@ -126,9 +127,25 @@ def test_non_sim_database_is_rejected_without_card_access(tmp_path, monkeypatch)
     path = tmp_path / "foreign.db"
     with sqlite3.connect(path) as connection:
         connection.execute("CREATE TABLE unrelated (value TEXT)")
+    path.chmod(0o600)
     original = path.read_bytes()
     assert cli.main(["--database", str(path), "--contacts"]) == 1
     assert path.read_bytes() == original
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX file permissions")
+def test_insecure_database_rejected_before_card_access_but_dry_run_works(tmp_path, monkeypatch):
+    def unexpected(index):
+        pytest.fail("insecure database must be rejected before card access")
+    monkeypatch.setattr(cli, "open_card", unexpected)
+    path = tmp_path / "existing.db"
+    open_database(path).close()
+    path.chmod(0o644)
+    original = path.read_bytes()
+    assert cli.main(["--database", str(path), "--contacts"]) == 1
+    assert cli.main(["--dry-run", "--database", str(path), "--contacts"]) == 0
+    assert path.read_bytes() == original
+    assert path.stat().st_mode & 0o777 == 0o644
 
 
 def test_database_failure_does_not_log_payload_or_identifier(tmp_path, monkeypatch, caplog):

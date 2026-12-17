@@ -65,6 +65,54 @@ def test_new_database_is_initialized_owner_only(path):
     assert not Path(str(path) + "-journal").exists()
 
 
+@pytest.mark.skipif(os.name != "posix", reason="POSIX file permissions")
+@pytest.mark.parametrize("mode", [0o640, 0o604, 0o620, 0o601, 0o644, 0o666])
+def test_insecure_existing_database_rejected_for_writes_but_readable(path, mode):
+    with open_database(path) as db:
+        db.finish_session(db.begin_session(ICCID, "iccid", ["sms"]))
+    path.chmod(mode)
+    original = path.read_bytes()
+
+    with pytest.raises(StorageError, match="permissions"):
+        open_database(path)
+    assert path.read_bytes() == original
+    assert path.stat().st_mode & 0o777 == mode
+    assert not Path(str(path) + "-journal").exists()
+    with open_database(path, readonly=True) as db:
+        assert db.sessions()[0]["status"] == "failed"
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX file permissions")
+@pytest.mark.parametrize("contents", [b"", b"foreign database"])
+def test_insecure_uninitialized_or_foreign_file_is_unchanged(tmp_path, contents):
+    path = tmp_path / "existing.db"
+    path.write_bytes(contents)
+    path.chmod(0o644)
+    with pytest.raises(StorageError, match="permissions"):
+        open_database(path)
+    assert path.read_bytes() == contents
+    assert path.stat().st_mode & 0o777 == 0o644
+    assert not Path(str(path) + "-journal").exists()
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX file permissions")
+def test_permissions_rechecked_after_sqlite_opens(path, monkeypatch):
+    open_database(path).close()
+    original = path.read_bytes()
+    real_connect = sqlite3.connect
+
+    def permissive_connect(*args, **kwargs):
+        connection = real_connect(*args, **kwargs)
+        path.chmod(0o644)
+        return connection
+
+    monkeypatch.setattr(storage_db.sqlite3, "connect", permissive_connect)
+    with pytest.raises(StorageError, match="permissions"):
+        open_database(path)
+    assert path.read_bytes() == original
+    assert not Path(str(path) + "-journal").exists()
+
+
 def test_foreign_keys_and_strict_types_are_enforced(path):
     with open_database(path) as db:
         with pytest.raises(sqlite3.IntegrityError):
@@ -458,9 +506,11 @@ def test_unrelated_databases_are_rejected_unchanged(tmp_path, readonly):
         connection = sqlite3.connect(path)
         connection.execute(statement)
         connection.close()
+        path.chmod(0o600)
         assert "not a SIMpylify database" in unchanged(path, readonly)
     garbage = tmp_path / "garbage.db"
     garbage.write_bytes(b"not a database" * 100)
+    garbage.chmod(0o600)
     assert "not a SQLite database" in unchanged(garbage, readonly)
 
 
@@ -587,6 +637,7 @@ def test_foreign_wal_database_keeps_journal_mode(tmp_path):
     connection.execute("PRAGMA journal_mode = WAL")
     connection.execute("CREATE TABLE other (x)")
     connection.close()
+    path.chmod(0o600)
     with pytest.raises(StorageError, match="not a SIMpylify database"):
         open_database(path)
     connection = sqlite3.connect(path)
@@ -755,6 +806,7 @@ def test_nonempty_schemaless_database_is_rejected_in_both_modes(tmp_path, readon
     with sqlite3.connect(path) as db:
         db.execute("CREATE TABLE example (x)")
         db.execute("DROP TABLE example")
+    path.chmod(0o600)
     assert "not a SIMpylify database" in unchanged(path, readonly)
 
 
@@ -771,6 +823,7 @@ def test_nonempty_schemaless_database_is_rejected(tmp_path):
     with sqlite3.connect(path) as conn:
         conn.execute("CREATE TABLE other (x)")
         conn.execute("DROP TABLE other")
+    path.chmod(0o600)
     assert path.stat().st_size > 0
     assert "not a SIMpylify database" in unchanged(path)
 
@@ -850,6 +903,7 @@ def test_identity_migration_preserves_missing_source(path):
     conn.execute("INSERT INTO contacts (result_id, position) VALUES (1, 0)")
     conn.commit()
     conn.close()
+    path.chmod(0o600)
     with open_database(path) as db:
         assert db.schema_version() == schema.MIGRATIONS[-1][0]
         assert db.rows(1)[0]["source_file"] is None

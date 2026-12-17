@@ -117,7 +117,7 @@ def _value(kind, value):
     return value if isinstance(value, str) else str(value)
 
 
-def _check_file(path, expected=None):
+def _check_file(path, expected=None, *, writable=False):
     """Reject non-regular files and paths swapped after checking."""
     info = os.stat(path, follow_symlinks=False)
     if expected is not None and ((expected.st_dev, expected.st_ino) != (info.st_dev, info.st_ino)
@@ -125,6 +125,8 @@ def _check_file(path, expected=None):
         raise StorageError("Database path changed while opening")
     if not stat.S_ISREG(info.st_mode):
         raise StorageError("Database path is not a regular file")
+    if writable and info.st_mode & 0o077:
+        raise StorageError("Database permissions must not allow group or other access")
     return info
 
 
@@ -169,7 +171,7 @@ def _check_database_path(path, readonly):
                         pass
                 finally:
                     os.unlink(temporary)
-        info = _check_file(path)
+        info = _check_file(path, writable=not readonly)
         if readonly:
             _check_readonly_journal(path)
             _check_file(path, info)
@@ -199,7 +201,7 @@ def open_database(path, *, readonly=False, timeout=DEFAULT_TIMEOUT):
             target, uri = str(path.absolute()), False
         connection = sqlite3.connect(target, timeout=timeout, isolation_level=None, uri=uri)
         # SQLite opens the path itself; verify it was not replaced meanwhile.
-        _check_file(path, info)
+        _check_file(path, info, writable=not readonly)
     except BaseException as exc:
         if connection is not None:
             connection.close()

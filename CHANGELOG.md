@@ -13,6 +13,8 @@ All notable changes to this project are documented here. Versions follow
 - Roadmap, status, architecture, and agent guidance documentation.
 
 ### Changed
+- Writable database opens reject existing files with group or other permissions;
+  read-only inspection remains available.
 - `.gitignore` now excludes databases, journals, `sim-export/`, partial CSVs
   and provenance files.
 - Database validation rejects WAL-mode files in read-only mode; all new
