@@ -6,6 +6,8 @@ from pathlib import Path
 import sqlite3
 import subprocess
 import sys
+import threading
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
@@ -624,6 +626,70 @@ def test_opening_another_connection_preserves_existing_write_lock(path):
         assert subprocess.run([sys.executable, "-c", script, str(path)]).returncode == 1
         first.connection.execute("ROLLBACK")
         assert subprocess.run([sys.executable, "-c", script, str(path)]).returncode == 0
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX process-wide record locks")
+def test_first_creation_serializes_opens_before_descriptor_close(path, monkeypatch):
+    closing = threading.Event()
+    allow_close = threading.Event()
+    second_attempt = threading.Event()
+    second_locked = threading.Event()
+    release_transaction = threading.Event()
+    mkstemp = storage_db.tempfile.mkstemp
+    close = os.close
+    check_path = storage_db._check_database_path
+    created_fd = None
+
+    def visible_mkstemp(*args, **kwargs):
+        nonlocal created_fd
+        fd, temporary = mkstemp(*args, **kwargs)
+        created_fd = fd
+        os.link(temporary, path)
+        return fd, temporary
+
+    def paused_close(fd):
+        if fd == created_fd and not closing.is_set():
+            closing.set()
+            if not allow_close.wait(10):
+                raise TimeoutError("Timed out waiting to close creation descriptor")
+        close(fd)
+
+    def observed_check(path, readonly):
+        if threading.current_thread().name.startswith("second"):
+            second_attempt.set()
+        return check_path(path, readonly)
+
+    def hold_transaction():
+        with open_database(path, timeout=10) as db:
+            db.connection.execute("BEGIN IMMEDIATE")
+            second_locked.set()
+            if not release_transaction.wait(10):
+                raise TimeoutError("Timed out waiting to release transaction")
+            db.connection.execute("ROLLBACK")
+
+    monkeypatch.setattr(storage_db.tempfile, "mkstemp", visible_mkstemp)
+    monkeypatch.setattr(storage_db.os, "close", paused_close)
+    monkeypatch.setattr(storage_db, "_check_database_path", observed_check)
+    with ThreadPoolExecutor(max_workers=1, thread_name_prefix="first") as first_pool, \
+            ThreadPoolExecutor(max_workers=1, thread_name_prefix="second") as second_pool:
+        first = first_pool.submit(lambda: open_database(path, timeout=10).close())
+        try:
+            assert closing.wait(10)
+            second = second_pool.submit(hold_transaction)
+            assert second_attempt.wait(10)
+            assert not second_locked.wait(0.2)
+            allow_close.set()
+            assert second_locked.wait(10)
+            script = ("import sqlite3, sys\n"
+                      "c = sqlite3.connect(sys.argv[1], timeout=0, isolation_level=None)\n"
+                      "try: c.execute('BEGIN IMMEDIATE')\n"
+                      "except sqlite3.OperationalError: sys.exit(1)\n")
+            assert subprocess.run([sys.executable, "-c", script, str(path)]).returncode == 1
+        finally:
+            allow_close.set()
+            release_transaction.set()
+        first.result(timeout=10)
+        second.result(timeout=10)
 
 
 def test_nested_directories_are_private_and_concurrent_creation_is_tolerated(tmp_path, monkeypatch):

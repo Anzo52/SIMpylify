@@ -18,6 +18,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import threading
 from urllib.parse import quote
 import uuid
 
@@ -25,6 +26,7 @@ from . import schema
 
 MINIMUM_SQLITE = (3, 37, 0)  # STRICT tables
 DEFAULT_TIMEOUT = 5.0
+_OPEN_LOCK = threading.Lock()
 
 
 class StorageError(Exception):
@@ -145,16 +147,8 @@ def _check_readonly_journal(path):
         raise StorageError("Cannot verify database file")
 
 
-def open_database(path, *, readonly=False, timeout=DEFAULT_TIMEOUT):
-    """Open (and for writers, create or migrate) a SIMpylify database.
-
-    Read-only opens never create files or migrate schemas. New databases and
-    directories are created owner-only; symlinked database paths are refused.
-    """
-    if sqlite3.sqlite_version_info < MINIMUM_SQLITE:
-        raise StorageError("SQLite 3.37 or newer is required")
-    path = Path(os.path.abspath(path))
-    try:
+def _check_database_path(path, readonly):
+    with _OPEN_LOCK:
         if not readonly:
             missing = []
             parent = path.parent
@@ -179,6 +173,20 @@ def open_database(path, *, readonly=False, timeout=DEFAULT_TIMEOUT):
         if readonly:
             _check_readonly_journal(path)
             _check_file(path, info)
+        return info
+
+
+def open_database(path, *, readonly=False, timeout=DEFAULT_TIMEOUT):
+    """Open (and for writers, create or migrate) a SIMpylify database.
+
+    Read-only opens never create files or migrate schemas. New databases and
+    directories are created owner-only; symlinked database paths are refused.
+    """
+    if sqlite3.sqlite_version_info < MINIMUM_SQLITE:
+        raise StorageError("SQLite 3.37 or newer is required")
+    path = Path(os.path.abspath(path))
+    try:
+        info = _check_database_path(path, readonly)
     except FileNotFoundError:
         raise StorageError("Database does not exist") from None
     except OSError as exc:
