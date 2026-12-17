@@ -5,7 +5,7 @@
 SIMpylify handles access-controlled or personal card data, including ICCIDs,
 names, telephone numbers, SMS text, multimedia objects, and generic EF payloads.
 The main security assets are the confidentiality of those exports and the
-integrity of the CSV files used by downstream tools.
+integrity of the CSV files and SQLite databases used by downstream tools.
 
 ## Trust boundaries
 
@@ -18,6 +18,10 @@ integrity of the CSV files used by downstream tools.
 - **Local process and filesystem:** A running process can access the connected
   card and the selected output directory. CSV files contain sensitive data even
   after decoding or error detection.
+- **SQLite database:** The database (see `DATABASE.md`) stores every
+  extracted value, including raw payloads, ICCIDs, and labels. Databases are
+  opened with foreign keys enforced and `trusted_schema` disabled; files from
+  other programs or with unexpected schemas are rejected unchanged.
 - **CSV consumers:** Spreadsheet and analytics applications are outside the
   process boundary and must not be assumed to be safe merely because a CSV was
   generated locally.
@@ -35,6 +39,14 @@ integrity of the CSV files used by downstream tools.
 - By default, exports prefix potentially formula-like text with an apostrophe.
   `--raw-csv` preserves text but must be treated as potentially dangerous in
   spreadsheet applications.
+- SQLite access uses parameterized statements for every value. New database
+  files are `0600` (journals inherit this mode), writable opens reject existing
+  files with group or other permissions, new parent directories are
+  `0700`, symlinked or non-regular paths are refused, and temporary SQLite
+  data is kept in memory. WAL sidecar files are not used.
+- Each category is stored in one transaction; failures roll back without
+  changing earlier sessions. Triggers make stored history append-only
+  (no updates or deletes of stored records, errors, cards, or finished results).
 - The card-ID optimization prevents category duplication but is not an identity
   attestation when `--card-id` supplies a label.
 
@@ -57,6 +69,14 @@ integrity of the CSV files used by downstream tools.
 - Failed extraction rows are stored in separate sensitive CSVs. A process
   interrupted between provenance and CSV updates leaves a pending transaction
   requiring review and a new output directory; it is not assumed complete.
+
+- SQLite databases are not encrypted at rest. Deleted rows and rollback
+  journals may persist on disk, in snapshots, or in backups; `secure_delete`
+  is not secure erasure. Restrictive permissions do not protect against
+  root, the same user, or compromised systems.
+- A path check race remains if an untrusted user can write the database
+  directory; the inode is re-verified after SQLite opens the path, but such
+  directories are unsupported.
 
 ## Reporter guidance
 

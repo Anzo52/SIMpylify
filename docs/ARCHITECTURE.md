@@ -11,6 +11,10 @@ cli.py ──> card.py (pySim runtime and pyscard reader interface, read-only)
    │          sms.py ──> pySim.sms
    └─> exporters/csv.py, exporters/provenance.py
               atomic CSV staging/commit, JSON attempt state, directory lock
+
+storage/ (not yet used by the CLI; see DATABASE.md)
+   schema.py    versioned migrations, category table definitions
+   database.py  open/validate/migrate, sessions, per-category transactions
 ```
 
 ## Principles
@@ -25,7 +29,8 @@ cli.py ──> card.py (pySim runtime and pyscard reader interface, read-only)
 
 ## Planned changes
 
-SQLite becomes the authoritative store (`storage/` package, #6/#7) and CSV
+SQLite becomes the authoritative store (`storage/` package added in #6; CLI
+integration in #7) and CSV
 becomes an export generated from the database (#10). Extractors remain
 unchanged by the persistence migration; a mapping layer converts row values to
 typed database columns. See `docs/ROADMAP.md`.

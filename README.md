@@ -217,6 +217,21 @@ for error in errors:
     print(error)
 ```
 
+### SQLite storage (in development)
+
+`simpylify.storage` provides a tested SQLite storage layer for multiple cards
+and extraction sessions. The CLI still writes CSV; switching the default
+extraction to SQLite is tracked in #7. Newly created database parent directories
+are verified owner-only. See [DATABASE.md](docs/DATABASE.md) for the schema,
+transaction rules, and security limits (databases are not encrypted).
+Writable opens reject database files with group or other permissions.
+Migration history is append-only and checked against the schema version on open.
+Finished sessions cannot acquire or update category results.
+Session handles cannot be used with a different database file.
+If recording a failed category also fails, the storage error warns that its
+result may still be pending; see [DATABASE.md](docs/DATABASE.md) for recovery.
+JSON storage rejects non-finite numbers.
+
 ## Extracted files and CSV columns
 
 Contacts are read from `MF/DF.TELECOM/EF.ADN`; extension digits are resolved through `MF/DF.TELECOM/EF.EXT1` when possible. All-`ff` filler ADN records are skipped. Shared extension records are cached only for the current extraction, reducing repeated card reads without carrying data between sessions. Extension cycles and invalid digits are reported.
