@@ -56,6 +56,7 @@ Partial category results and extraction errors are retained and marked. A later
 failure does not change completed results from an earlier session. Extraction
 history policies (skip/retry/snapshot) are being developed separately; until
 then, each invocation creates a new session.
+New contact and SMS records require a source file and record number.
 
 The database stores raw card data as BLOB, text without CSV-specific escaping,
 and provenance including timestamps, SIMpylify version, best-available pySim

@@ -137,7 +137,7 @@ messages, and other card data. New files are `0600` and newly created parent
 directories `0700`; SQLite creates journals with the database file's
 permissions. Existing file permissions are not changed. Symlinked and
 non-regular database paths are refused, and the path's inode is re-checked
-after SQLite opens it. A narrow race remains because SQLite opens the path by
-name; keep databases in directories that untrusted users cannot write.
+after SQLite opens it. A race remains because SQLite opens the path by name;
+keep databases in directories that untrusted users cannot write.
 `secure_delete` and journal deletion do not guarantee secure erasure on
 journaling filesystems, SSDs, snapshots, or backups. See `THREAT_MODEL.md`.

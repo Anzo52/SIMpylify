@@ -112,11 +112,11 @@ def _value(kind, value):
     return value if isinstance(value, str) else str(value)
 
 
-def _check_file(path, original=None):
-    """Reject non-regular files and paths swapped after opening."""
+def _check_file(path, expected=None):
+    """Reject non-regular files and paths swapped after checking."""
     info = os.stat(path, follow_symlinks=False)
-    if original and ((original.st_dev, original.st_ino) != (info.st_dev, info.st_ino)
-                     or not stat.S_ISREG(info.st_mode)):
+    if expected is not None and ((expected.st_dev, expected.st_ino) != (info.st_dev, info.st_ino)
+                                 or not stat.S_ISREG(info.st_mode)):
         raise StorageError("Database path changed while opening")
     if not stat.S_ISREG(info.st_mode):
         raise StorageError("Database path is not a regular file")
@@ -160,6 +160,8 @@ def open_database(path, *, readonly=False, timeout=DEFAULT_TIMEOUT):
                 parent = parent.parent
             for directory in reversed(missing):
                 directory.mkdir(mode=0o700, exist_ok=True)
+                if not directory.is_dir():
+                    raise StorageError("Database parent is not a directory")
             if not os.path.lexists(path):
                 fd, temporary = tempfile.mkstemp(prefix=".simpylify-", dir=path.parent)
                 os.close(fd)
@@ -257,10 +259,10 @@ class Database:
             version = db.execute("PRAGMA user_version").fetchone()[0]
             latest = schema.MIGRATIONS[-1][0]
             if application_id == 0 and version == 0 and not _schema_objects(db):
-                if self.readonly:
-                    raise StorageError("Database is empty; it has not been initialized")
                 if not self.initially_empty:
                     raise StorageError("File is not a SIMpylify database")
+                if self.readonly:
+                    raise StorageError("Database is empty; it has not been initialized")
                 db.execute(f"PRAGMA application_id = {schema.APPLICATION_ID:d}")
             elif application_id != schema.APPLICATION_ID:
                 raise StorageError("File is not a SIMpylify database")
