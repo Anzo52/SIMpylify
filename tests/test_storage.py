@@ -606,14 +606,15 @@ def test_extractor_rows_are_stored_without_extractor_changes(path):
     assert stored[1]["raw_record"] == b"" and stored[1]["decoding_error"]
 
 
-def test_malformed_contact_raw_value_and_later_records_are_preserved(path):
+@pytest.mark.parametrize("raw", ["invalid", "5", "\u00ff"])
+def test_malformed_contact_raw_value_and_later_records_are_preserved(path, raw):
     class Decoder:
         def decode_record_hex(self, raw, number):
             return {"alpha_id": "Synthetic"}
 
     class Card:
         def records(self, path):
-            yield 1, "invalid", Decoder(), None
+            yield 1, raw, Decoder(), None
             yield 2, "0000", Decoder(), None
 
     rows, errors = contacts.extract(Card())
@@ -622,13 +623,13 @@ def test_malformed_contact_raw_value_and_later_records_are_preserved(path):
         assert db.store_category(session, "contacts", rows, errors) == "partial"
         result = session.results["contacts"]
         stored = db.rows(result)
-        assert stored[0]["raw_record"] == b"invalid"
+        assert stored[0]["raw_record"] == raw.encode("utf-8")
         assert stored[0]["decoding_error"]
         assert stored[1]["raw_record"] == b"\x00\x00"
         assert stored[1]["name"] == "Synthetic"
         assert len(db.errors(result)) == 2
         assert db.category_results(session.id)[0]["record_count"] == 2
-    assert rows[0]["raw_record"] == "invalid"
+    assert rows[0]["raw_record"] == raw
 
 
 def test_history_rows_cannot_be_deleted_or_edited(path):
@@ -668,6 +669,78 @@ def test_foreign_wal_database_keeps_journal_mode(tmp_path):
     connection = sqlite3.connect(path)
     assert connection.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
     connection.close()
+
+
+def test_interrupted_foreign_wal_is_rejected_without_changes(tmp_path):
+    path = tmp_path / "foreign.db"
+    script = ("import os, sqlite3, sys\n"
+              "c = sqlite3.connect(sys.argv[1])\n"
+              "c.execute('PRAGMA journal_mode = WAL')\n"
+              "c.execute('CREATE TABLE other (x)')\n"
+              "c.execute('INSERT INTO other VALUES (1)')\n"
+              "c.commit()\n"
+              "os._exit(0)\n")
+    subprocess.run([sys.executable, "-c", script, str(path)], check=True)
+    path.chmod(0o600)
+    before = {p.name: p.read_bytes() for p in tmp_path.iterdir()}
+    assert path.name + "-wal" in before and path.name + "-shm" in before
+    with pytest.raises(StorageError):
+        open_database(path)
+    assert {p.name: p.read_bytes() for p in tmp_path.iterdir()} == before
+
+
+def test_owned_wal_is_rejected_before_writable_open(path):
+    open_database(path).close()
+    with sqlite3.connect(path) as connection:
+        assert connection.execute("PRAGMA journal_mode = WAL").fetchone()[0] == "wal"
+    before = path.read_bytes()
+    with pytest.raises(StorageError, match="WAL"):
+        open_database(path)
+    assert path.read_bytes() == before
+    assert not Path(str(path) + "-wal").exists()
+    assert not Path(str(path) + "-shm").exists()
+
+
+@pytest.mark.parametrize("owned", [False, True])
+def test_hot_journal_only_recovers_owned_database(tmp_path, owned):
+    path = tmp_path / "journal.db"
+    if owned:
+        open_database(path).close()
+    else:
+        with sqlite3.connect(path) as connection:
+            connection.execute("CREATE TABLE other (value TEXT)")
+        path.chmod(0o600)
+    script = ("import os, sqlite3, sys\n"
+              "c = sqlite3.connect(sys.argv[1], isolation_level=None)\n"
+              "c.execute('PRAGMA cache_size = 5')\n"
+              "c.execute('BEGIN IMMEDIATE')\n"
+              "sql = sys.argv[2]\n"
+              "for i in range(500): c.execute(sql, (str(i) + 'x' * 1000,))\n"
+              "os._exit(0)\n")
+    sql = ("INSERT INTO cards (identity_kind, identity, first_seen_at) VALUES ('label', ?, 'now')"
+           if owned else "INSERT INTO other VALUES (?)")
+    subprocess.run([sys.executable, "-c", script, str(path), sql], check=True)
+    before = {p.name: p.read_bytes() for p in tmp_path.iterdir()}
+    journal = before[path.name + "-journal"]
+    assert journal[:8] == bytes.fromhex("d9d505f920a163d7")
+    if owned:
+        with open_database(path) as db:
+            assert db.cards() == []
+        assert not Path(str(path) + "-journal").exists()
+    else:
+        with pytest.raises(StorageError, match="not a SIMpylify database"):
+            open_database(path)
+        assert {p.name: p.read_bytes() for p in tmp_path.iterdir()} == before
+
+
+def test_creation_does_not_require_hard_links(path, monkeypatch):
+    def unsupported(*args, **kwargs):
+        raise OSError("hard links are unavailable")
+
+    monkeypatch.setattr(os, "link", unsupported)
+    with open_database(path) as db:
+        assert db.schema_version() == schema.MIGRATIONS[-1][0]
+    assert path.stat().st_mode & 0o777 == 0o600
 
 
 def test_path_replaced_while_sqlite_opens_is_rejected(path, tmp_path, monkeypatch):
@@ -711,17 +784,15 @@ def test_first_creation_serializes_opens_before_descriptor_close(path, monkeypat
     second_attempt = threading.Event()
     second_locked = threading.Event()
     release_transaction = threading.Event()
-    mkstemp = storage_db.tempfile.mkstemp
+    os_open = os.open
     close = os.close
     check_path = storage_db._check_database_path
     created_fd = None
 
-    def visible_mkstemp(*args, **kwargs):
+    def visible_open(*args, **kwargs):
         nonlocal created_fd
-        fd, temporary = mkstemp(*args, **kwargs)
-        created_fd = fd
-        os.link(temporary, path)
-        return fd, temporary
+        created_fd = os_open(*args, **kwargs)
+        return created_fd
 
     def paused_close(fd):
         if fd == created_fd and not closing.is_set():
@@ -743,7 +814,7 @@ def test_first_creation_serializes_opens_before_descriptor_close(path, monkeypat
                 raise TimeoutError("Timed out waiting to release transaction")
             db.connection.execute("ROLLBACK")
 
-    monkeypatch.setattr(storage_db.tempfile, "mkstemp", visible_mkstemp)
+    monkeypatch.setattr(storage_db.os, "open", visible_open)
     monkeypatch.setattr(storage_db.os, "close", paused_close)
     monkeypatch.setattr(storage_db, "_check_database_path", observed_check)
     with ThreadPoolExecutor(max_workers=1, thread_name_prefix="first") as first_pool, \

@@ -161,6 +161,19 @@ def test_database_failure_does_not_log_payload_or_identifier(tmp_path, monkeypat
         assert session["status"] == "failed"
 
 
+def test_storage_conversion_error_is_reported(tmp_path, monkeypatch, capsys):
+    install_card(monkeypatch)
+    monkeypatch.setattr(contacts, "extract", lambda card: (
+        [{"source_file": "MF/EF.ADN", "record_number": 1,
+          "raw_record": "invalid", "decoding_error": "malformed"}], []))
+    path = tmp_path / "contacts.db"
+    assert cli.main(["--database", str(path), "--contacts"]) == 1
+    assert "1 records, 1 errors (status: partial)" in capsys.readouterr().out
+    with open_database(path, readonly=True) as db:
+        result = db.category_results(db.sessions()[0]["id"])[0]
+        assert result["error_count"] == 1
+
+
 def test_extractor_exception_does_not_block_later_category(tmp_path, monkeypatch, caplog):
     install_card(monkeypatch)
 

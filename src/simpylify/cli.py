@@ -184,8 +184,10 @@ def extract_to_database(args, selected):
                         rows, errors = module.extract(card)
                     status = database.store_category(session, name, rows, errors)
                     count = len(rows)
-                    total_errors += len(errors)
-                    print(f"{name}: {count} records, {len(errors)} errors "
+                    error_count = next(result["error_count"] for result in
+                                       database.category_results(session.id) if result["category"] == name)
+                    total_errors += error_count
+                    print(f"{name}: {count} records, {error_count} errors "
                           f"(status: {status}) -> {args.database}")
                     statuses = status_counts(rows)
                     if statuses:
@@ -197,9 +199,9 @@ def extract_to_database(args, selected):
                         summary = ", ".join(
                             f"{kind}={count}" for kind, count in sorted(error_rows.items()))
                         print(f"{name}: error rows: {summary}")
-                    if errors:
+                    if error_count:
                         logging.warning("%s: %d extraction errors; partial results saved",
-                                        name, len(errors))
+                                        name, error_count)
                 except StorageError as exc:
                     total_errors += 1
                     logging.error("%s: %s", name, exc)

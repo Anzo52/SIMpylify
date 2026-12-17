@@ -50,7 +50,8 @@ simpylify --database ./cards.db --contacts --sms
 ```
 
 Existing database files must not grant group or other permissions for writable
-extraction; their permissions are not changed automatically.
+extraction; their permissions are not changed automatically. WAL-mode databases
+are rejected before opening, including those with uncheckpointed sidecars.
 
 Each run records a new historical session. The database supports multiple
 cards and repeated examinations; prior results are not overwritten. Successful
@@ -65,7 +66,8 @@ record number.
 
 The database stores raw card data as BLOB, text without CSV-specific escaping,
 and provenance including timestamps, SIMpylify version, best-available pySim
-revision, selected categories, reader index, and explicit file paths. It is
+revision, selected categories, reader index, and explicit file paths. Malformed
+contact raw text is preserved as UTF-8 bytes with an error. The database is
 **not encrypted** and contains sensitive card data. See
 [DATABASE.md](docs/DATABASE.md) and [THREAT_MODEL.md](docs/THREAT_MODEL.md).
 

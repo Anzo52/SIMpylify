@@ -17,8 +17,10 @@ All notable changes to this project are documented here. Versions follow
   read-only inspection remains available.
 - `.gitignore` now excludes databases, journals, `sim-export/`, partial CSVs
   and provenance files.
-- Database validation rejects WAL-mode files in read-only mode; all new
-  records require a source file, and contact and SMS records also require a
+- Database validation rejects WAL-mode files before read-only or writable opens
+  and checks ownership before journal recovery. Malformed contact raw text with
+  a decoding error is preserved as UTF-8 bytes alongside an error.
+- All new records require a source file, and contact and SMS records also require a
   record number. Existing records are preserved during migration.
 - Category results can no longer be inserted into finished sessions.
 

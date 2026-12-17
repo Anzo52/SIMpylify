@@ -17,7 +17,6 @@ import sqlite3
 import stat
 import subprocess
 import sys
-import tempfile
 import threading
 from urllib.parse import quote
 import uuid
@@ -130,23 +129,31 @@ def _check_file(path, expected=None, *, writable=False):
     return info
 
 
-def _check_readonly_journal(path):
+def _check_database_header(path, readonly):
     # A separate process can close its descriptor without dropping this process's
     # SQLite locks. Immutable SQLite connections cannot reveal the WAL header.
     code = ("import sys\n"
-            "with open(sys.argv[1], 'rb') as f: header = f.read(20)\n"
-            "sys.exit(10 if header[:16] == b'SQLite format 3\\x00' "
-            "and (header[18:19] == b'\\x02' or header[19:20] == b'\\x02') else 0)\n")
+            "with open(sys.argv[1], 'rb') as f: sys.stdout.buffer.write(f.read(100))\n")
     try:
         result = subprocess.run([sys.executable, "-c", code, str(path)],
-                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                                 check=False)
     except OSError as exc:
         raise StorageError(f"Cannot verify database file ({type(exc).__name__})") from None
-    if result.returncode == 10:
-        raise StorageError("WAL-mode databases cannot be validated read-only")
     if result.returncode:
         raise StorageError("Cannot verify database file")
+    header = result.stdout
+    if not header:
+        return
+    if header[:16] != b"SQLite format 3\x00" or len(header) < 100:
+        raise StorageError("File is malformed or not a SQLite database")
+    wal = header[18] == 2 or header[19] == 2
+    if wal and readonly:
+        raise StorageError("WAL-mode databases cannot be validated read-only")
+    if not readonly and int.from_bytes(header[68:72], "big") != schema.APPLICATION_ID:
+        raise StorageError("File is not a SIMpylify database")
+    if wal:
+        raise StorageError("WAL-mode databases cannot be opened for writing")
 
 
 def _check_database_path(path, readonly):
@@ -162,19 +169,15 @@ def _check_database_path(path, readonly):
                 if not directory.is_dir():
                     raise StorageError("Database parent is not a directory")
             if not os.path.lexists(path):
-                fd, temporary = tempfile.mkstemp(prefix=".simpylify-", dir=path.parent)
-                os.close(fd)
                 try:
-                    try:
-                        os.link(temporary, path)
-                    except FileExistsError:
-                        pass
-                finally:
-                    os.unlink(temporary)
+                    fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+                except FileExistsError:
+                    pass
+                else:
+                    os.close(fd)
         info = _check_file(path, writable=not readonly)
-        if readonly:
-            _check_readonly_journal(path)
-            _check_file(path, info)
+        _check_database_header(path, readonly)
+        _check_file(path, info, writable=not readonly)
         return info
 
 

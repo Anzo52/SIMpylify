@@ -18,8 +18,8 @@ export (#10) and legacy CSV import (#11) are separate follow-up work.
 - Busy timeout defaults to 5 seconds. A writer that cannot obtain the lock
   fails with "Database is locked by another process" and changes nothing.
 - Read-only access (`readonly=True`) uses SQLite `mode=ro`, never creates a
-  file, and never migrates. WAL-mode files are rejected before SQLite opens
-  them, including when WAL sidecars contain uncheckpointed data.
+  file, and never migrates. Both read-only and writable opens reject WAL-mode
+  files before SQLite opens them, including with uncheckpointed sidecars.
 
 ## Identification, versions, and validation
 
@@ -29,8 +29,9 @@ records each applied migration. On open:
 
 - A new or zero-length file is initialized (writers only).
 - A database with a different application ID, including any non-empty SQLite
-  file created by another program, is rejected unchanged. Persistent settings
-  such as the journal mode are applied only after validation.
+  file created by another program, is rejected unchanged before writable
+  SQLite access can recover its journal. Valid SIMpylify rollback journals can
+  still be recovered. Persistent settings are applied only after validation.
 - A newer schema version is rejected unchanged.
 - An older version is migrated in one transaction; a failed migration rolls
   back completely. Read-only opens report that migration is required.
@@ -70,7 +71,9 @@ payload: identical records are legitimate.
 - `BLOB`: raw records, PDUs, objects, and file payloads (`raw_record`,
   `raw_pdu`, `raw_data`). Extractor hex text is converted to bytes. An empty
   BLOB means the extractor reported no bytes (check the status and error
-  columns); `NULL` means no value was provided.
+  columns); `NULL` means no value was provided. For a contact with a decoding
+  error and malformed hex, the original text is stored as UTF-8 bytes
+  (using `surrogatepass`) and an extraction error identifies the conversion.
 - JSON text: `decoded_data`, `decoded_metadata`, `sessions.config`; validated
   before insertion.
 
@@ -90,7 +93,7 @@ stored but the extractor reported errors), `failed` (nothing stored).
 2. Card I/O happens outside any transaction.
 3. `store_category` inserts all rows and errors and finalizes the result in
    one `BEGIN IMMEDIATE` transaction. Any failure (unexpected field, wrong
-   type, invalid hex/JSON, constraint, disk full, lock timeout) rolls back
+   type, unsupported invalid hex/JSON, constraint, disk full, lock timeout) rolls back
    every row for that category; the result is then marked `failed` when
    possible.
 4. `finish_session` marks still-pending categories `failed` ("not completed")
