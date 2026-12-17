@@ -87,7 +87,10 @@ def _schema_objects(connection):
     # Compare every object; only statistics tables created by ANALYZE are ignored.
     return sorted(connection.execute(
         "SELECT type, name, tbl_name, sql FROM sqlite_schema "
-        "WHERE name NOT GLOB 'sqlite_stat[0-9]*' ORDER BY type, name").fetchall())
+        "WHERE NOT (type = 'table' AND tbl_name = name AND "
+        "((name = 'sqlite_stat1' AND sql = 'CREATE TABLE sqlite_stat1(tbl,idx,stat)') OR "
+        "(name = 'sqlite_stat4' AND sql = 'CREATE TABLE sqlite_stat4(tbl,idx,neq,nlt,ndlt,sample)'))) "
+        "ORDER BY type, name").fetchall())
 
 
 def _value(kind, value):
