@@ -44,6 +44,8 @@ def test_new_database_is_initialized_owner_only(path):
             assert db.connection.execute("PRAGMA application_id").fetchone()[0] == schema.APPLICATION_ID
             assert db.connection.execute("PRAGMA foreign_keys").fetchone()[0] == 1
             assert db.connection.execute("PRAGMA journal_mode").fetchone()[0] == "delete"
+            assert db.connection.execute("PRAGMA synchronous").fetchone()[0] == 2
+            assert db.connection.execute("PRAGMA secure_delete").fetchone()[0] == 1
             migrations = db.connection.execute("SELECT version, description FROM schema_migrations").fetchall()
             assert migrations == [(version, description) for version, description, _ in schema.MIGRATIONS]
             # The rollback journal exists only during a write and must not be more permissive.

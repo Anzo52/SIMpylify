@@ -280,8 +280,9 @@ class Database:
         if not self.readonly:
             # Persistent settings change the file, so apply them only once validated.
             try:
-                for pragma in ("journal_mode = DELETE", "synchronous = FULL", "secure_delete = ON"):
-                    connection.execute("PRAGMA " + pragma)
+                for pragma in ("PRAGMA journal_mode = DELETE", "PRAGMA synchronous = FULL",
+                               "PRAGMA secure_delete = ON"):
+                    connection.execute(pragma)
             except sqlite3.Error as exc:
                 raise StorageError(_describe(exc)) from None
 
