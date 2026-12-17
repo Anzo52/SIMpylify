@@ -115,7 +115,7 @@ def test_dry_run_help_describes_both_modes(capsys):
     with pytest.raises(SystemExit) as exc:
         cli.main(["--help"])
     assert exc.value.code == 0
-    help_text = capsys.readouterr().out
+    help_text = " ".join(capsys.readouterr().out.split())
     assert "validate the database" in help_text
     assert "legacy CSVs with --output" in help_text
 
