@@ -309,7 +309,11 @@ def test_result_finalization_validates_counts_and_status(path, category):
         result = session.results[category]
         table = schema.CATEGORIES[category][0]
         conn = db.connection
-        conn.execute(f"INSERT INTO {table} (result_id, position) VALUES (?, 0)", (result,))
+        if category in ("contacts", "sms"):
+            conn.execute(f"INSERT INTO {table} (result_id, position, source_file, record_number) "
+                         "VALUES (?, 0, 'synthetic', 1)", (result,))
+        else:
+            conn.execute(f"INSERT INTO {table} (result_id, position) VALUES (?, 0)", (result,))
         conn.execute("INSERT INTO extraction_errors (result_id, position, message) VALUES (?, 0, 'error')",
                      (result,))
         for status, records, errors in (("complete", 0, 0), ("complete", 1, 1),
