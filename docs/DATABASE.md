@@ -47,7 +47,7 @@ Released migrations are never edited; changes add a new version. Version 1's
 record tables are generated from `schema.CATEGORIES`; before changing a
 category's columns, freeze version 1's SQL and add a migration.
 
-## Schema (version 3)
+## Schema (version 4)
 
 | Table | Purpose |
 |-------|---------|
@@ -110,6 +110,7 @@ enforce that rows can only be added to a pending result of the matching
 category, that results can only be added to pending sessions, that stored
 cards, rows, and errors cannot be updated or deleted,
 and that results and sessions cannot be deleted or changed once finished.
+Category results can only be inserted or updated under pending sessions.
 Finalizing a result requires counts matching its stored rows and errors;
 finalizing a session requires all categories to be finished and its status to
 match their outcomes. Other session and result fields cannot be changed during

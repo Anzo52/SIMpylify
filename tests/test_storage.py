@@ -66,6 +66,17 @@ def test_new_database_is_initialized_owner_only(path):
     assert not Path(str(path) + "-journal").exists()
 
 
+@pytest.mark.parametrize("name", [":memory:", "./:memory:"])
+def test_memory_named_file_persists(tmp_path, monkeypatch, name):
+    monkeypatch.chdir(tmp_path)
+    with open_database(name) as db:
+        db.finish_session(db.begin_session("synthetic", "label", ["sms"]))
+    with open_database(name, readonly=True) as db:
+        assert db.sessions()[0]["status"] == "failed"
+    with open_database(name) as db:
+        assert db.sessions()[0]["status"] == "failed"
+
+
 @pytest.mark.parametrize("mode", [0o604, 0o620, 0o640, 0o601, 0o666])
 def test_insecure_existing_database_is_rejected_for_writes(path, mode):
     with open_database(path) as db:
@@ -698,8 +709,8 @@ def test_migration_history_is_immutable(path, statement):
 @pytest.mark.parametrize("readonly", [False, True])
 @pytest.mark.parametrize("change", [
     "DELETE FROM schema_migrations WHERE version = 1",
-    "UPDATE schema_migrations SET version = 4 WHERE version = 1",
-    "INSERT INTO schema_migrations VALUES (4, 'now', 'test', 'extra')",
+    "UPDATE schema_migrations SET version = 999 WHERE version = 1",
+    "INSERT INTO schema_migrations VALUES (999, 'now', 'test', 'extra')",
     "PRAGMA user_version = 1",
     "PRAGMA user_version = 0",
 ])
@@ -734,7 +745,8 @@ def test_version_one_history_is_checked_before_upgrade(path, monkeypatch, tamper
         with open_database(path) as db:
             assert db.schema_version() == migrations[-1][0]
             assert [v for (v,) in db.connection.execute(
-                "SELECT version FROM schema_migrations ORDER BY version")] == [1, 2, 3]
+                "SELECT version FROM schema_migrations ORDER BY version")] == [
+                    version for version, _, _ in migrations]
 
 
 def test_version_two_upgrade_protects_finished_session(path, monkeypatch):
@@ -748,11 +760,35 @@ def test_version_two_upgrade_protects_finished_session(path, monkeypatch):
     with pytest.raises(StorageError, match="requires migration"):
         open_database(path, readonly=True)
     with open_database(path) as db:
-        assert db.schema_version() == 3
+        assert db.schema_version() == migrations[-1][0]
         with pytest.raises(sqlite3.IntegrityError, match="finished sessions are immutable"):
             db.connection.execute("INSERT INTO category_results (session_id, category, status) "
                                   "VALUES (?, 'sms', 'pending')", (session.id,))
         assert len(db.category_results(session.id)) == 1
+
+
+def test_upgrade_blocks_updates_to_legacy_pending_results_in_finished_sessions(path, monkeypatch):
+    migrations = schema.MIGRATIONS
+    monkeypatch.setattr(schema, "MIGRATIONS", migrations[:2])
+    with open_database(path) as db:
+        finished = db.begin_session(ICCID, "iccid", ["contacts"])
+        db.store_category(finished, "contacts", [])
+        db.finish_session(finished)
+        pending = db.begin_session(ICCID, "iccid", ["sms"])
+        result_id = db.connection.execute(
+            "INSERT INTO category_results (session_id, category, status) "
+            "VALUES (?, 'sms', 'pending')", (finished.id,)).lastrowid
+    monkeypatch.setattr(schema, "MIGRATIONS", migrations)
+    with open_database(path) as db:
+        for result, target in ((result_id, finished.id), (result_id, pending.id),
+                               (pending.results["sms"], finished.id)):
+            with pytest.raises(sqlite3.IntegrityError, match="finished sessions are immutable"):
+                db.connection.execute("UPDATE category_results SET session_id = ? WHERE id = ?",
+                                      (target, result))
+        with pytest.raises(sqlite3.IntegrityError, match="finished sessions are immutable"):
+            db.connection.execute(
+                "UPDATE category_results SET status = 'complete', completed_at = 'now', "
+                "record_count = 0, error_count = 0 WHERE id = ?", (result_id,))
 
 
 def test_failed_migration_leaves_database_unchanged(path, monkeypatch):

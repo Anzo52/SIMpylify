@@ -12,7 +12,8 @@ All notable changes to this project are documented here. Versions follow
 - Roadmap, status, architecture, and agent guidance documentation.
 
 ### Changed
-- SQLite rejects category results added to finished sessions.
+- SQLite rejects category results added or updated under finished sessions.
+- SQLite writers treat `:memory:` as a persistent filename.
 - SQLite storage reports when a failed category cannot be marked failed.
 - SQLite migration history is append-only and validated against the schema version.
 - Session handles are rejected when used with a different SQLite database.

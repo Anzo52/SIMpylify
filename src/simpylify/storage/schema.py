@@ -178,4 +178,14 @@ MIGRATIONS = (
 WHEN EXISTS (SELECT 1 FROM sessions WHERE id = NEW.session_id AND status != 'pending')
 BEGIN SELECT RAISE(ABORT, 'finished sessions are immutable'); END""",
     ]),
+    (4, "require pending parent sessions", [
+        "DROP TRIGGER category_results_insert",
+        """CREATE TRIGGER category_results_insert BEFORE INSERT ON category_results
+WHEN NOT EXISTS (SELECT 1 FROM sessions WHERE id = NEW.session_id AND status = 'pending')
+BEGIN SELECT RAISE(ABORT, 'finished sessions are immutable'); END""",
+        """CREATE TRIGGER category_results_parent_update BEFORE UPDATE ON category_results
+WHEN NOT EXISTS (SELECT 1 FROM sessions WHERE id = OLD.session_id AND status = 'pending')
+  OR NOT EXISTS (SELECT 1 FROM sessions WHERE id = NEW.session_id AND status = 'pending')
+BEGIN SELECT RAISE(ABORT, 'finished sessions are immutable'); END""",
+    ]),
 )

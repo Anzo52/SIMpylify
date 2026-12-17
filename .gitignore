@@ -235,6 +235,11 @@ sim-export/
 *.sqlite
 *.sqlite3
 *.sqlite-journal
+*.sqlite-wal
+*.sqlite-shm
+*.sqlite3-journal
+*.sqlite3-wal
+*.sqlite3-shm
 .simpylify-*
 *.partial-*.csv
 # Synthetic fixtures must be committed explicitly under tests/fixtures/

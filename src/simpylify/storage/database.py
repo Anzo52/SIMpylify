@@ -201,7 +201,7 @@ def open_database(path, *, readonly=False, timeout=DEFAULT_TIMEOUT):
         if readonly:
             target, uri = readonly_target, True
         else:
-            target, uri = str(path), False
+            target, uri = str(path.absolute()), False
         connection = sqlite3.connect(target, timeout=timeout, isolation_level=None, uri=uri)
         # SQLite opens the path itself; verify it was not replaced meanwhile.
         _check_file(path, fd, readonly=readonly)
