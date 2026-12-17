@@ -606,6 +606,31 @@ def test_extractor_rows_are_stored_without_extractor_changes(path):
     assert stored[1]["raw_record"] == b"" and stored[1]["decoding_error"]
 
 
+def test_malformed_contact_raw_value_and_later_records_are_preserved(path):
+    class Decoder:
+        def decode_record_hex(self, raw, number):
+            return {"alpha_id": "Synthetic"}
+
+    class Card:
+        def records(self, path):
+            yield 1, "invalid", Decoder(), None
+            yield 2, "0000", Decoder(), None
+
+    rows, errors = contacts.extract(Card())
+    with open_database(path) as db:
+        session = db.begin_session(ICCID, "iccid", ["contacts"])
+        assert db.store_category(session, "contacts", rows, errors) == "partial"
+        result = session.results["contacts"]
+        stored = db.rows(result)
+        assert stored[0]["raw_record"] == b"invalid"
+        assert stored[0]["decoding_error"]
+        assert stored[1]["raw_record"] == b"\x00\x00"
+        assert stored[1]["name"] == "Synthetic"
+        assert len(db.errors(result)) == 2
+        assert db.category_results(session.id)[0]["record_count"] == 2
+    assert rows[0]["raw_record"] == "invalid"
+
+
 def test_history_rows_cannot_be_deleted_or_edited(path):
     with open_database(path) as db:
         session = db.begin_session(ICCID, "iccid", ["sms", "contacts"])

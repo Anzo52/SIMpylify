@@ -369,6 +369,14 @@ class Database:
                         raise ValueError("row contains an unexpected field")
                     if any(row.get(name) is None for name in ("source_file", *unique)):
                         raise ValueError("row is missing a required field")
+                    if category == "contacts" and row.get("decoding_error"):
+                        raw = row.get("raw_record")
+                        if isinstance(raw, str):
+                            try:
+                                bytes.fromhex(raw)
+                            except ValueError:
+                                row = dict(row, raw_record=raw.encode("utf-8", "surrogatepass"))
+                                errors.append(f"Contact row {position + 1}: raw record is not hexadecimal")
                     db.execute(insert, (result_id, position,
                                         *(_value(kind, row.get(name)) for name, kind in columns)))
                     count += 1
