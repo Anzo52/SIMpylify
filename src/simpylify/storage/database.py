@@ -346,8 +346,8 @@ class Database:
         names = [name for name, _ in columns]
         insert = (f"INSERT INTO {table} (result_id, position, {', '.join(names)}) "
                   f"VALUES (?, ?, {', '.join('?' * len(names))})")
-        errors = list(errors)
         try:
+            errors = list(errors)
             with self.transaction() as db:
                 count = 0
                 for position, row in enumerate(rows):
@@ -361,12 +361,14 @@ class Database:
                                "VALUES (?, ?, ?)", (result_id, position, str(message)))
                 status = "partial" if errors else "complete"
                 self._finish_result(db, result_id, status, count, len(errors))
-        except StorageError as exc:
+        except Exception as exc:
             try:
                 self.fail_category(session, category, "storage failed")
             except StorageError:
                 pass
-            raise exc from None
+            if isinstance(exc, StorageError):
+                raise exc from None
+            raise StorageError("Category storage failed") from None
         return status
 
     def fail_category(self, session, category, failure):

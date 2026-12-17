@@ -163,6 +163,33 @@ def test_failed_store_rolls_back_and_preserves_history(path, bad_row):
         assert db.rows(first.results["contacts"])[0]["name"] == "kept"
 
 
+@pytest.mark.parametrize("failing_input", ["rows", "errors"])
+@pytest.mark.parametrize("error_type", [RuntimeError, ValueError])
+def test_failing_iterables_roll_back_and_mark_category_failed(path, failing_input, error_type):
+    def failing_iterable(first):
+        yield first
+        raise error_type("private iterator details")
+
+    with open_database(path) as db:
+        session = db.begin_session(ICCID, "iccid", ["contacts", "sms"])
+        rows = [contact(1)]
+        errors = ["synthetic error"]
+        if failing_input == "rows":
+            rows = failing_iterable(rows[0])
+        else:
+            errors = failing_iterable(errors[0])
+        with pytest.raises(StorageError) as caught:
+            db.store_category(session, "contacts", rows, errors)
+        assert "private" not in str(caught.value)
+        result = db.category_results(session.id)[0]
+        assert (result["status"], result["failure"], result["record_count"], result["error_count"]) == (
+            "failed", "storage failed", 0, 0)
+        assert db.rows(session.results["contacts"]) == []
+        assert db.errors(session.results["contacts"]) == []
+        assert not db.connection.in_transaction
+        assert db.store_category(session, "sms", []) == "complete"
+
+
 def test_duplicates_and_changes_to_finished_results_are_rejected(path):
     with open_database(path) as db:
         session = db.begin_session(ICCID, "iccid", ["contacts", "sms"])
