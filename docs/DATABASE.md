@@ -43,7 +43,7 @@ Released migrations are never edited; changes add a new version. Version 1's
 record tables are generated from `schema.CATEGORIES`; before changing a
 category's columns, freeze version 1's SQL and add a migration.
 
-## Schema (version 3)
+## Schema (version 4)
 
 | Table | Purpose |
 |-------|---------|
@@ -99,8 +99,9 @@ stored but the extractor reported errors), `failed` (nothing stored).
 Category-level transactions preserve successful categories when a later one
 fails, and avoid holding the write lock during slow card reads. Triggers
 enforce that rows can only be added to a pending result of the matching
-category, that stored cards, rows, and errors cannot be updated or deleted,
-and that results and sessions cannot be deleted or changed once finished.
+category, that results can only be added to a pending session, that stored
+cards, rows, and errors cannot be updated or deleted, and that results and
+sessions cannot be deleted or changed once finished.
 The database is append-only: removing data means deleting the database file. Each session adds new rows; earlier sessions are
 never modified, so a failed extraction cannot overwrite earlier results.
 

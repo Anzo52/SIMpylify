@@ -56,6 +56,7 @@ Partial category results and extraction errors are retained and marked. A later
 failure does not change completed results from an earlier session. Extraction
 history policies (skip/retry/snapshot) are being developed separately; until
 then, each invocation creates a new session.
+New category results can only be added while a session is pending.
 All new records require a source file; contact and SMS records also require a
 record number.
 

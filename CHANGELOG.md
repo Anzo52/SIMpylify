@@ -18,6 +18,7 @@ All notable changes to this project are documented here. Versions follow
 - Database validation rejects WAL-mode files in read-only mode; all new
   records require a source file, and contact and SMS records also require a
   record number. Existing records are preserved during migration.
+- Category results can no longer be inserted into finished sessions.
 
 ## [0.1.0] - unreleased
 

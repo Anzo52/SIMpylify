@@ -228,6 +228,38 @@ def test_duplicates_and_changes_to_finished_results_are_rejected(path):
         assert [r["name"] for r in db.rows(result)] == ["same", "same"]
 
 
+@pytest.mark.parametrize("status", ["complete", "partial", "failed"])
+@pytest.mark.parametrize("migrate", [False, True])
+def test_category_results_require_pending_session(path, monkeypatch, status, migrate):
+    migrations = schema.MIGRATIONS
+    if migrate:
+        monkeypatch.setattr(schema, "MIGRATIONS", migrations[:-1])
+    with open_database(path) as db:
+        session = db.begin_session(ICCID, "iccid", ["contacts"])
+        if status == "failed":
+            db.fail_category(session, "contacts", "synthetic failure")
+        else:
+            db.store_category(session, "contacts", [], ["synthetic error"] if status == "partial" else [])
+        db.finish_session(session)
+        original_results = db.category_results(session.id)
+
+    monkeypatch.setattr(schema, "MIGRATIONS", migrations)
+    with open_database(path) as db:
+        assert db.sessions()[0]["status"] == status
+        assert db.category_results(session.id) == original_results
+        for result_status in ("pending", "complete"):
+            with pytest.raises(sqlite3.IntegrityError, match="session is not pending"):
+                db.connection.execute(
+                    "INSERT INTO category_results (session_id, category, status, completed_at) "
+                    "VALUES (?, 'sms', ?, ?)",
+                    (session.id, result_status, None if result_status == "pending" else "now"))
+        assert db.category_results(session.id) == original_results
+        pending = db.begin_session(ICCID, "iccid", ["contacts"])
+        db.connection.execute(
+            "INSERT INTO category_results (session_id, category, status) VALUES (?, 'sms', 'pending')",
+            (pending.id,))
+
+
 def test_replacing_cards_cannot_change_finished_session_identity(path):
     with open_database(path) as db:
         session = db.begin_session(ICCID, "iccid", ["contacts"])

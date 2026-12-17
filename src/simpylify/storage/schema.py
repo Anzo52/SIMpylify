@@ -154,4 +154,9 @@ BEGIN SELECT RAISE(ABORT, 'record source is required'); END"""
         for category, (table, _, _) in CATEGORIES.items()
         if category not in ("contacts", "sms")
     ]),
+    (4, "prevent results in finished sessions", [
+        """CREATE TRIGGER category_results_insert BEFORE INSERT ON category_results
+WHEN NOT EXISTS (SELECT 1 FROM sessions WHERE id = NEW.session_id AND status = 'pending')
+BEGIN SELECT RAISE(ABORT, 'session is not pending'); END""",
+    ]),
 )
