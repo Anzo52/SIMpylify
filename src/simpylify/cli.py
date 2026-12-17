@@ -24,10 +24,6 @@ def status_counts(rows):
             value = row.get(field)
             if isinstance(value, str) and re.fullmatch(r"[0-9a-fA-F]{4}", value):
                 statuses.add(value.lower())
-        error = row.get("decoding_error")
-        if isinstance(error, str):
-            statuses.update(match.lower() for match in
-                            re.findall(r"\bSW=([0-9a-fA-F]{4})\b", error, re.IGNORECASE))
         statuses.discard("9000")
         counts.update(statuses)
     return counts

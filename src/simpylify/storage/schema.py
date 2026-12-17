@@ -174,4 +174,10 @@ BEGIN SELECT RAISE(ABORT, 'session status does not match category results'); END
 WHEN NOT EXISTS (SELECT 1 FROM sessions WHERE id = NEW.session_id AND status = 'pending')
 BEGIN SELECT RAISE(ABORT, 'session is not pending'); END""",
     ]),
+    (6, "prevent result reassignment to finished sessions", [
+        """CREATE TRIGGER category_results_parent_update BEFORE UPDATE ON category_results
+WHEN NOT EXISTS (SELECT 1 FROM sessions WHERE id = OLD.session_id AND status = 'pending')
+  OR NOT EXISTS (SELECT 1 FROM sessions WHERE id = NEW.session_id AND status = 'pending')
+BEGIN SELECT RAISE(ABORT, 'session is not pending'); END""",
+    ]),
 )

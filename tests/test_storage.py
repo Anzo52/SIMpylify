@@ -372,6 +372,28 @@ def test_category_results_require_pending_session(path, monkeypatch, status, mig
             (pending.id,))
 
 
+@pytest.mark.parametrize("migrate", [False, True])
+def test_pending_result_cannot_be_moved_to_finished_session(path, monkeypatch, migrate):
+    migrations = schema.MIGRATIONS
+    if migrate:
+        monkeypatch.setattr(schema, "MIGRATIONS", migrations[:-1])
+    with open_database(path) as db:
+        finished = db.begin_session(ICCID, "iccid", ["contacts"])
+        db.store_category(finished, "contacts", [])
+        db.finish_session(finished)
+        pending = db.begin_session(ICCID, "iccid", ["sms"])
+        before = db.category_results(finished.id)
+
+    monkeypatch.setattr(schema, "MIGRATIONS", migrations)
+    with open_database(path) as db:
+        with pytest.raises(sqlite3.IntegrityError, match="session is not pending"):
+            db.connection.execute("UPDATE category_results SET session_id = ? WHERE id = ?",
+                                  (finished.id, pending.results["sms"]))
+        assert db.category_results(finished.id) == before
+        assert db.store_category(pending, "sms", []) == "complete"
+        assert db.finish_session(pending) == "complete"
+
+
 def test_replacing_cards_cannot_change_finished_session_identity(path):
     with open_database(path) as db:
         session = db.begin_session(ICCID, "iccid", ["contacts"])

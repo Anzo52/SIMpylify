@@ -92,6 +92,19 @@ def test_legacy_csv_workflow_only_when_output_is_explicit(tmp_path, monkeypatch)
     assert not (tmp_path / "sim-export" / "simpylify.db").exists()
 
 
+@pytest.mark.parametrize("mode", ["--database", "--output"])
+def test_status_reporting_never_reads_decoder_error_text(tmp_path, monkeypatch, capsys, mode):
+    install_card(monkeypatch)
+    monkeypatch.setattr(contacts, "extract", lambda card: (
+        [{"source_file": "MF/EF.ADN", "record_number": 1,
+          "decoding_error": "secret SW=1234"}], []))
+    assert cli.main([mode, str(tmp_path / "output"), "--contacts"]) == 0
+    output = capsys.readouterr().out
+    assert "1234" not in output
+    assert "secret" not in output
+    assert "error rows: other=1" in output
+
+
 def test_dry_run_uses_readonly_database_and_fails_if_missing(tmp_path, monkeypatch, capsys):
     def unexpected(index):
         pytest.fail("dry-run must not access the reader")
