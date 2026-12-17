@@ -75,6 +75,17 @@ def test_foreign_keys_and_strict_types_are_enforced(path):
                                   (session.results["contacts"],))
 
 
+@pytest.mark.parametrize("readonly", [False, True])
+def test_connection_pragmas(path, readonly):
+    with open_database(path):
+        pass
+    with open_database(path, readonly=readonly) as db:
+        assert db.connection.execute("PRAGMA foreign_keys").fetchone()[0] == 1
+        assert db.connection.execute("PRAGMA recursive_triggers").fetchone()[0] == 1
+        assert db.connection.execute("PRAGMA trusted_schema").fetchone()[0] == 0
+        assert db.connection.execute("PRAGMA temp_store").fetchone()[0] == 2
+
+
 def test_card_identity_multiple_cards_and_sessions(path):
     with open_database(path) as db:
         first = db.begin_session(ICCID, "iccid", ["contacts"])

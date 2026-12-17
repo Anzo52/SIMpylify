@@ -248,9 +248,10 @@ class Database:
         connection = self.connection
         try:
             # trusted_schema=OFF limits what a crafted database schema can execute.
-            for pragma in ("foreign_keys = ON", "recursive_triggers = ON",
-                           "trusted_schema = OFF", "temp_store = MEMORY"):
-                connection.execute("PRAGMA " + pragma)
+            for statement in ("PRAGMA foreign_keys = ON", "PRAGMA recursive_triggers = ON",
+                              "PRAGMA trusted_schema = OFF",
+                              "PRAGMA temp_store = MEMORY"):
+                connection.execute(statement)
             if connection.execute("PRAGMA foreign_keys").fetchone()[0] != 1:
                 raise StorageError("SQLite foreign key enforcement is unavailable")
             if connection.execute("PRAGMA recursive_triggers").fetchone()[0] != 1:
