@@ -188,6 +188,25 @@ def test_duplicates_and_changes_to_finished_results_are_rejected(path):
         assert [r["name"] for r in db.rows(result)] == ["same", "same"]
 
 
+def test_replacing_cards_cannot_change_finished_session_identity(path):
+    with open_database(path) as db:
+        session = db.begin_session(ICCID, "iccid", ["contacts"])
+        db.store_category(session, "contacts", [])
+        db.finish_session(session)
+
+    with open_database(path) as db:
+        with pytest.raises(sqlite3.IntegrityError, match="immutable"):
+            db.connection.execute(
+                "INSERT OR REPLACE INTO cards (id, identity_kind, identity, first_seen_at) "
+                "VALUES (?, 'iccid', ?, 'now')", (session.card_id, OTHER_ICCID))
+        with pytest.raises(sqlite3.IntegrityError, match="immutable"):
+            db.connection.execute(
+                "INSERT OR REPLACE INTO cards (identity_kind, identity, first_seen_at) "
+                "VALUES ('iccid', ?, 'now')", (ICCID,))
+        assert db.cards()[0]["identity"] == ICCID
+        assert db.sessions()[0]["card_id"] == session.card_id
+
+
 def test_values_round_trip_exactly(path):
     raw = bytes(range(256)) * 256
     text = "=SUM(A1)'); DROP TABLE cards; -- \u00e9\u4e2d\U0001f600\x00"
