@@ -42,7 +42,10 @@ def _quoted(values):
 
 
 def _record_table(category, table, columns, unique):
-    definitions = ",\n    ".join(f"{name} {_SQL_TYPES[kind]}" for name, kind in columns)
+    definitions = ",\n    ".join(
+        f"{name} {_SQL_TYPES[kind]}{' NOT NULL' if name in unique else ''}"
+        for name, kind in columns
+    )
     constraints = "UNIQUE (result_id, position)"
     if unique:
         constraints += f",\n    UNIQUE (result_id, {', '.join(unique)})"
